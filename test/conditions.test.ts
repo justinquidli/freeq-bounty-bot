@@ -1,0 +1,129 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Task } from '../src/book.ts';
+import { ContestCondition } from '../src/conditions/contest.ts';
+import { parseCondition } from '../src/conditions/index.ts';
+import { GitHub, PrMergedCondition } from '../src/conditions/pr-merged.ts';
+
+const REPO = 'acme/widgets';
+const POSTED = '2026-12-16T12:00:00.000Z';
+
+function task(over: Partial<Task> = {}): Task {
+  return {
+    id: 7,
+    text: 'add a /health endpoint',
+    amount: '10000',
+    status: 'open',
+    createdAt: POSTED,
+    closesAt: '2026-12-23T12:00:00.000Z',
+    condition: { kind: 'pr-merged', repo: REPO },
+    submissions: [],
+    ...over,
+  };
+}
+
+function pr(number: number, over: Record<string, unknown> = {}) {
+  return {
+    number,
+    html_url: `https://github.com/${REPO}/pull/${number}`,
+    state: 'open',
+    created_at: '2026-12-16T13:00:00Z',
+    merged_at: null,
+    merged_by: null,
+    user: { login: `dev${number}`, id: 1000 + number },
+    base: { ref: 'main', repo: { full_name: REPO, default_branch: 'main' } },
+    ...over,
+  };
+}
+
+/** A GitHub that knows the given PRs; anything else is a 404. */
+function github(prs: Record<number, unknown>, opts: { down?: boolean } = {}) {
+  const calls: string[] = [];
+  const fetchImpl = (async (url: string) => {
+    calls.push(url);
+    if (opts.down) throw new Error('ECONNRESET');
+    const n = Number(/pulls\/(\d+)$/.exec(url)?.[1]);
+    return prs[n] ? new Response(JSON.stringify(prs[n])) : new Response('{}', { status: 404 });
+  }) as unknown as typeof fetch;
+  return { gh: new GitHub(undefined, fetchImpl), calls };
+}
+
+const entry = (proof: string, did = 'did:plc:aaaaaaaaaaaaaaaaaaaaaaaa') => ({ did, nick: 'n', proof });
+
+test('`!task` prefixes: pr:owner/repo picks pr-merged; nothing picks the contest', () => {
+  assert.deepEqual(parseCondition('pr:acme/widgets add a /health endpoint'), { condition: { kind: 'pr-merged', repo: 'acme/widgets' }, text: 'add a /health endpoint' });
+  assert.deepEqual(parseCondition('write a haiku'), { condition: { kind: 'contest' }, text: 'write a haiku' });
+  assert.ok('error' in parseCondition('pr:not-a-repo do it'));
+});
+
+test('pr-merged admits a PR on the task repo, opened after the task, and pays its GitHub author by id', async () => {
+  const { gh } = github({ 12: pr(12) });
+  const r = await new PrMergedCondition(gh).admit(task(), entry('done: https://github.com/acme/widgets/pull/12'));
+  assert.deepEqual(r, { ok: true, proof: 'https://github.com/acme/widgets/pull/12 by @dev12', payee: { type: 'github', id: '1012' } });
+});
+
+test('pr-merged refuses other repos, missing PRs, PRs older than the task, and closed unmerged ones', async () => {
+  const { gh } = github({
+    12: pr(12),
+    13: pr(13, { created_at: '2026-12-15T00:00:00Z' }),
+    14: pr(14, { state: 'closed' }),
+  });
+  const c = new PrMergedCondition(gh);
+  const reason = async (proof: string) => {
+    const r = await c.admit(task(), entry(proof));
+    return r.ok ? 'ok' : r.reason;
+  };
+  assert.match(await reason('https://github.com/other/repo/pull/12'), /pull request link on acme\/widgets/);
+  assert.match(await reason('no link here'), /pull request link/);
+  assert.match(await reason('https://github.com/acme/widgets/pull/99'), /has no pull request #99/);
+  assert.match(await reason('https://github.com/acme/widgets/pull/13'), /opened before #7 was posted/);
+  assert.match(await reason('https://github.com/acme/widgets/pull/14'), /closed without being merged/);
+});
+
+test('pr-merged: the same PR cannot be submitted twice by different people', async () => {
+  const { gh } = github({ 12: pr(12) });
+  const t = task({ submissions: [{ n: 1, did: 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb', nick: 'b', proof: 'https://github.com/acme/widgets/pull/12 by @dev12', at: POSTED }] });
+  const r = await new PrMergedCondition(gh).admit(t, entry('https://github.com/acme/widgets/pull/12'));
+  assert.equal(r.ok, false);
+});
+
+const sub = (n: number, prNumber: number) => ({ n, did: `did:plc:${'c'.repeat(23)}${n}`, nick: `s${n}`, proof: `https://github.com/acme/widgets/pull/${prNumber} by @dev${prNumber}`, at: POSTED });
+
+test('pr-merged decides early on the first PR merged into the default branch', async () => {
+  const { gh } = github({
+    21: pr(21, { merged_at: '2026-12-17T10:00:00Z', merged_by: { login: 'maintainer' } }),
+    22: pr(22, { merged_at: '2026-12-17T09:00:00Z', merged_by: { login: 'maintainer' } }),
+    23: pr(23, { merged_at: '2026-12-17T08:00:00Z', base: { ref: 'dev', repo: { full_name: REPO, default_branch: 'main' } } }),
+  });
+  const pick = await new PrMergedCondition(gh).whileOpen(task({ submissions: [sub(1, 21), sub(2, 22), sub(3, 23)] }));
+  assert.equal(pick?.winner, 2); // 23 merged earlier, but into dev, not the default branch
+  assert.match(pick?.reason ?? '', /acme\/widgets#22 by @dev22 was merged into main by @maintainer/);
+});
+
+test('pr-merged keeps waiting while nothing is merged, and pays no one if time runs out', async () => {
+  const { gh } = github({ 21: pr(21) });
+  const c = new PrMergedCondition(gh);
+  const t = task({ submissions: [sub(1, 21)] });
+  assert.equal(await c.whileOpen(t), null);
+  const pick = await c.atClose(t);
+  assert.equal(pick.winner, null);
+  assert.equal(pick.failed, undefined);
+});
+
+test('pr-merged: a merge after the time limit does not count', async () => {
+  const { gh } = github({ 21: pr(21, { merged_at: '2026-12-24T00:00:00Z' }) });
+  assert.equal((await new PrMergedCondition(gh).atClose(task({ submissions: [sub(1, 21)] }))).winner, null);
+});
+
+test('pr-merged: GitHub down at close hands the choice to the owner instead of paying no one', async () => {
+  const { gh } = github({}, { down: true });
+  const pick = await new PrMergedCondition(gh).atClose(task({ submissions: [sub(1, 21)] }));
+  assert.equal(pick.failed, true);
+  assert.match(pick.reason, /couldn't reach GitHub/);
+});
+
+test('contest without a judge hands the choice to the owner', async () => {
+  const pick = await new ContestCondition(null).atClose(task({ condition: { kind: 'contest' } }));
+  assert.equal(pick.failed, true);
+  assert.match(pick.reason, /owner picks/);
+});

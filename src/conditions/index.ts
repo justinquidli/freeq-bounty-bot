@@ -1,0 +1,33 @@
+// The conditions this bot knows, and how `!task` picks one.
+//
+//   !task 0.01 5m write a haiku                 → contest (the default)
+//   !task 0.5 7d pr:owner/repo fix issue #12    → pr-merged on owner/repo
+//
+// To add a condition: write a class implementing Condition (see types.ts),
+// add its stored shape to TaskCondition, then a prefix here and a case in
+// `conditionFor`.
+
+import type { Task } from '../book.ts';
+import type { ContestCondition } from './contest.ts';
+import type { PrMergedCondition } from './pr-merged.ts';
+import type { Condition, TaskCondition } from './types.ts';
+
+export interface Conditions {
+  contest: ContestCondition;
+  prMerged: PrMergedCondition;
+}
+
+/** Reads an optional condition prefix off the front of the task text. */
+export function parseCondition(text: string): { condition: TaskCondition; text: string } | { error: string } {
+  const pr = /^pr:(\S+)\s+/i.exec(text);
+  if (pr) {
+    if (!/^[\w.-]+\/[\w.-]+$/.test(pr[1])) return { error: 'pr: takes a repo as owner/name, like pr:freeq-irc/freeq' };
+    return { condition: { kind: 'pr-merged', repo: pr[1] }, text: text.slice(pr[0].length) };
+  }
+  return { condition: { kind: 'contest' }, text };
+}
+
+/** The condition a task uses. Tasks saved before conditions existed are contests. */
+export function conditionFor(task: Task, c: Conditions): Condition {
+  return task.condition?.kind === 'pr-merged' ? c.prMerged : c.contest;
+}
