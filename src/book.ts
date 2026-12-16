@@ -223,6 +223,16 @@ export class BountyBook {
     return b;
   }
 
+  /** A payout the bot itself called off before sending (for example, a payment to its own wallet): the bounty reopens. */
+  cancelPayout(id: number): Bounty {
+    const b = this.must(id);
+    b.status = 'open';
+    delete b.claim;
+    delete b.idempotencyKey;
+    this.save(this.state);
+    return b;
+  }
+
   /** A payout Connect refused: back to the owner, with a fresh key so the next attempt is a new send. */
   payFailed(id: number): Bounty {
     const b = this.must(id);

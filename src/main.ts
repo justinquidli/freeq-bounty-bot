@@ -55,6 +55,7 @@ const save = (s: BookState) => {
 };
 const book = new BountyBook(state, policy, save);
 
+let ownWallet = '';
 const connect = new ConnectClient(env('CONNECT_API_KEY'), env('CONNECT_BASE_URL', 'https://api.connect.quid.li'));
 
 // Check the Connect key before going live, so a bad key fails here and not in the middle of a payout.
@@ -65,6 +66,7 @@ const connect = new ConnectClient(env('CONNECT_API_KEY'), env('CONNECT_BASE_URL'
     process.exit(1);
   }
   const { balance } = r;
+  ownWallet = balance.walletAddress;
   const fmt = (units: bigint, decimals: number) => fromBaseUnits(units, decimals);
   console.log(`Connect wallet ${balance.walletAddress}: ${fmt(balance.token, token.decimals)} ${token.symbol}, ${fmt(balance.sol, 9)} SOL`);
   const largest = policy.perBounty < policy.totalBudget ? policy.perBounty : policy.totalBudget;
@@ -102,6 +104,8 @@ const bountyBot = new BountyBot({
   token,
   explorerTx: (hash) => `https://solscan.io/tx/${hash}`,
   peopleMinScore: Number(env('PEOPLE_MIN_SCORE', '50')),
+  ownWallet,
+  allowSelfPayout: env('ALLOW_SELF_PAYOUT', 'false').toLowerCase() === 'true',
 });
 
 await bot.start();
