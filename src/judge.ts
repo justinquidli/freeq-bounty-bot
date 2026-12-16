@@ -100,7 +100,14 @@ export class Judge {
   }
 }
 
-const clean = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+/** Whitespace folded, and cut at a word with an ellipsis if longer than max. */
+const clean = (v: unknown, max: number) => {
+  if (typeof v !== 'string') return '';
+  const t = v.replace(/\s+/g, ' ').trim();
+  if (t.length <= max) return t;
+  const cut = t.lastIndexOf(' ', max - 1);
+  return `${t.slice(0, cut > max / 2 ? cut : max - 1)}…`;
+};
 
 /** Strict: the first JSON object in the answer, whose winner is null or one of the submitted numbers. Anything else failed. */
 export function parsePick(text: string, valid: number[]): Pick {
@@ -118,8 +125,8 @@ export function parsePick(text: string, valid: number[]): Pick {
   const notes: Record<string, string> = {};
   if (v.notes && typeof v.notes === 'object') {
     for (const [k, note] of Object.entries(v.notes as Record<string, unknown>)) {
-      if (valid.includes(Number(k)) && clean(note, 120)) notes[String(Number(k))] = clean(note, 120);
+      if (valid.includes(Number(k)) && clean(note, 160)) notes[String(Number(k))] = clean(note, 160);
     }
   }
-  return { winner, reason: clean(v.reason, 300) || (winner === null ? 'none of the submissions does the task' : 'the best submission'), notes };
+  return { winner, reason: clean(v.reason, 600) || (winner === null ? 'none of the submissions does the task' : 'the best submission'), notes };
 }

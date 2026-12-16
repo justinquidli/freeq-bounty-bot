@@ -42,6 +42,20 @@ const HELP = [
   'Owner: !task <amount> [time, e.g. 5m] [people:] <what to do> · !pay <id> [n] · !reject <id> · !close <id> · !pause · !resume',
 ].join(' | ');
 
+/** Splits text into lines of at most `max` characters, at spaces where it can. IRC caps a line near 512 bytes. */
+export function chunks(text: string, max: number): string[] {
+  const out: string[] = [];
+  let rest = text.trim();
+  while (rest.length > max) {
+    let cut = rest.lastIndexOf(' ', max);
+    if (cut < max / 2) cut = max;
+    out.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
 /** "90s", "5m", "2h", "1d" → seconds; null if it isn't a time limit. */
 export function parseDuration(token: string): number | null {
   const m = /^(\d+)(s|m|h|d)$/i.exec(token);
@@ -57,6 +71,9 @@ export function formatDuration(s: number): string {
   if (s < 86400) return `${Math.floor(s / 3600)}h${Math.floor((s % 3600) / 60) ? ` ${Math.floor((s % 3600) / 60)}m` : ''}`;
   return `${Math.floor(s / 86400)}d${Math.floor((s % 86400) / 3600) ? ` ${Math.floor((s % 86400) / 3600)}h` : ''}`;
 }
+
+/** Ends a sentence, unless it ends in a #channel or #task: freeq would link the period too. */
+const stop = (text: string) => (/#[\w-]+$/.test(text) ? text : `${text}.`);
 
 const quote = (text: string, max: number) => `"${text.length > max ? `${text.slice(0, max - 1)}…` : text}"`;
 
@@ -115,7 +132,10 @@ export class TaskBot {
    * venue a verifier could rebuild, so it goes unsigned.
    */
   say(target: string, text: string): void {
-    const line = text.replace(/[\r\n]+/g, ' ').slice(0, 420);
+    for (const line of chunks(text.replace(/[\r\n]+/g, ' '), 400)) this.sayLine(target, line);
+  }
+
+  private sayLine(target: string, line: string): void {
     const venue = /^[#&]/.test(target)
       ? target.toLowerCase()
       : target.startsWith('did:')
@@ -194,7 +214,7 @@ export class TaskBot {
         if (people) text = text.slice(people[0].length);
         if (!text.trim()) return this.say(venue, usage);
         const r = this.d.book.create(text, units, { durationS, ...(people ? { minScore: this.d.peopleMinScore } : {}) });
-        if (!r.ok) return this.say(venue, `Can't offer that: ${r.reason}.`);
+        if (!r.ok) return this.say(venue, `Can't offer that: ${stop(r.reason)}`);
         const t = r.task;
         const forWhom = t.minScore !== undefined ? ` People only: Quidli score ${t.minScore}+.` : '';
         this.say(
@@ -234,12 +254,12 @@ export class TaskBot {
           ownerDid: this.d.ownerDid,
           payable: recipient !== null,
         });
-        if (r.kind === 'rejected') return this.say(venue, `${msg.from}: ${r.reason}.`);
+        if (r.kind === 'rejected') return this.say(venue, `${msg.from}: ${stop(r.reason)}`);
         const left = formatDuration((Date.parse(r.closesAt) - Date.now()) / 1000);
         const sealed = venue.startsWith('#') ? '' : ' It stays private until then.';
         return this.say(
           venue,
-          `${msg.from}: ${r.replaced ? `replaced your submission (${r.n})` : `got submission ${r.n}`} for #${id}. Judging starts when it closes in ${left}.${sealed}`,
+          `${msg.from}: ${r.replaced ? `replaced your submission (${r.n})` : `got submission ${r.n}`} for #${id}; judging starts when it closes in ${left}.${sealed}`,
         );
       }
 
@@ -248,7 +268,7 @@ export class TaskBot {
         const m = /^#?(\d+)(?:\s+(\d+))?\s*$/.exec(args);
         if (!m) return this.say(venue, 'Usage: !pay <id> [submission number]');
         const r = this.d.book.ownerApproves(Number(m[1]), m[2] !== undefined ? Number(m[2]) : undefined);
-        if (!r.ok) return this.say(venue, `Can't pay: ${r.reason}.`);
+        if (!r.ok) return this.say(venue, `Can't pay: ${stop(r.reason)}`);
         this.say(home, `Owner approved #${r.task.id}: paying ${r.task.submission!.nick} (submission ${r.task.submission!.n})...`);
         return this.pay(r.task);
       }

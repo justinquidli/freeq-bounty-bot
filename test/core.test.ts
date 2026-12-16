@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { TaskBook, emptyState, type BookState, type Policy } from '../src/book.ts';
 import { fromBaseUnits, recipientForDid, solanaAddressOfDidKey, toBaseUnits } from '../src/payee.ts';
 import { parsePick } from '../src/judge.ts';
-import { formatDuration, parseDuration } from '../src/bot.ts';
+import { chunks, formatDuration, parseDuration } from '../src/bot.ts';
 
 // A real freeq agent, funded and spent on mainnet on 2026-12-16 (see README).
 const AGENT_DID = 'did:key:z6MkqwQm6Xp5qfokCbgcLvqrFdHybRDum2L9tKFUnpc96P9s';
@@ -273,4 +273,19 @@ test('state saved by older versions still loads', () => {
   const { b } = book(old as unknown as BookState);
   assert.deepEqual(b.get(1)!.submissions, []);
   assert.equal(b.due().length, 0);
+});
+
+test('long messages split at spaces, never mid-word', () => {
+  const words = Array.from({ length: 120 }, (_, i) => `word${i}`).join(' ');
+  const lines = chunks(words, 100);
+  assert.ok(lines.length > 1);
+  assert.ok(lines.every((l) => l.length <= 100));
+  assert.equal(lines.join(' '), words);
+});
+
+test('a long reason is cut at a word, with an ellipsis', () => {
+  const reason = 'because '.repeat(100).trim();
+  const p = parsePick(JSON.stringify({ winner: 1, reason }), [1]);
+  assert.ok(p.reason.length <= 600);
+  assert.ok(p.reason.endsWith('because…'));
 });
