@@ -243,12 +243,14 @@ export class TaskBot {
         const task = this.d.book.get(id);
         let proof = m[2].slice(0, 1500);
         let payee = undefined as ReturnType<typeof recipientForDid> | undefined;
+        let payeeLabel: string | undefined;
         if (task?.status === 'open') {
           // The task's condition checks the submission first, and may name who gets paid (a PR's author, say).
           const admitted = await conditionFor(task, this.d.conditions).admit(task, { did: senderDid, nick: msg.from, proof });
           if (!admitted.ok) return this.say(venue, `${msg.from}: ${stop(admitted.reason)}`);
           proof = admitted.proof;
           payee = admitted.payee;
+          payeeLabel = admitted.payeeLabel;
         }
         const recipient = payee ?? recipientForDid(senderDid);
 
@@ -266,7 +268,7 @@ export class TaskBot {
           selfPayout = w.ok && w.wallet === this.d.ownWallet;
         }
 
-        const r = this.d.book.submit(id, { did: senderDid, nick: msg.from, proof, ...(payee ? { payee } : {}) }, {
+        const r = this.d.book.submit(id, { did: senderDid, nick: msg.from, proof, ...(payee ? { payee } : {}), ...(payeeLabel ? { payeeLabel } : {}) }, {
           score,
           selfPayout,
           botDid: this.botDid,
@@ -385,7 +387,8 @@ export class TaskBot {
     }
 
     const winner = subs.find((s) => s.n === pick.winner)!;
-    this.say(home, `${lead} ${condition.decidedBy()} picked ${winner.n}, by ${winner.nick}: ${pick.reason}`);
+    const label = condition.winnerLabel ? condition.winnerLabel(winner) : `by ${winner.nick}`;
+    this.say(home, `${lead} ${condition.decidedBy()} picked ${winner.n}, ${label}: ${pick.reason}${pick.credit ? ` It was ${pick.credit}.` : ''}`);
     if (notes && subs.length > 1) this.say(home, `Notes on #${t.id}: ${notes}`);
 
     if (outcome.kind === 'pay') return this.pay(this.d.book.get(t.id)!);
@@ -440,11 +443,18 @@ export class TaskBot {
     this.d.book.paid(b.id, result.transferHash);
     const landed =
       recipient.type === 'wallet'
-        ? `to its own did:key wallet ${recipient.id}`
-        : `to their Connect wallet; they claim it by signing in at connect.quidli.xyz with ${recipient.type === 'github' ? 'GitHub' : 'Bluesky'}`;
-    // A GitHub payee is the PR's author, who may not be the person who submitted the link.
-    const to = recipient.type === 'github' ? `${submission.proof.replace(/^.* by @/, '@')} on GitHub (submitted by ${submission.nick})` : `${submission.nick} (${submission.did})`;
+        ? `to its own key's wallet ${recipient.id}`
+        : `to the Connect wallet of that ${recipient.type === 'github' ? 'GitHub' : 'Bluesky'} account (anyone new to Connect claims it by signing in at connect.quidli.xyz with ${recipient.type === 'github' ? 'GitHub' : 'Bluesky'})`;
+    const to = submission.payeeLabel ? `${submission.payeeLabel} (submitted by ${submission.nick})` : `${submission.nick} (${submission.did})`;
+    const credit = b.pick?.credit ? `, ${b.pick.credit}` : '';
+    const txUrl = this.d.explorerTx(result.transferHash);
     this.log(`paid #${b.id} ${recipient.type}:${recipient.id} ${result.transferHash}`);
-    this.say(where, `Paid #${b.id}: ${this.amount(b.amount)} → ${to} ${landed}. Receipt: ${this.d.explorerTx(result.transferHash)}`);
+    this.say(where, `Paid #${b.id}: ${this.amount(b.amount)} → ${to} ${landed}${credit}. Receipt: ${txUrl}`);
+    const condition = conditionFor(b, this.d.conditions);
+    if (condition.afterPaid) {
+      condition
+        .afterPaid(this.d.book.get(b.id)!, { amount: this.amount(b.amount), txUrl, payeeLabel: submission.payeeLabel ?? submission.nick })
+        .catch((error: unknown) => this.log(`after paying #${b.id}: ${(error as Error).message}`));
+    }
   }
 }

@@ -8,13 +8,13 @@
 // never touches money. It returns a Pick (a winner, or none, with a reason);
 // the engine applies the owner's policy to that pick.
 
-import type { Entry, Task } from '../book.ts';
+import type { Entry, Submission, Task } from '../book.ts';
 import type { Pick } from '../judge.ts';
 import type { ConnectRecipient } from '../payee.ts';
 
 export type Admit =
   /** Store `proof` as the submission. `payee` pays someone other than the submitter (for example, a PR's author). */
-  | { ok: true; proof: string; payee?: ConnectRecipient }
+  | { ok: true; proof: string; payee?: ConnectRecipient; payeeLabel?: string }
   | { ok: false; reason: string };
 
 export interface Condition {
@@ -31,6 +31,10 @@ export interface Condition {
   whileOpen?(task: Task): Promise<Pick | null>;
   /** When the time limit is up. A failed Pick hands the choice to the owner. */
   atClose(task: Task): Promise<Pick>;
+  /** Optional: how the channel names a winning submission. Defaults to "by <nick>". */
+  winnerLabel?(submission: Submission): string;
+  /** Optional: after a payout lands, tell the payee where they did the work (a PR comment, say). Errors are logged, never fatal. */
+  afterPaid?(task: Task, paid: { amount: string; txUrl: string; payeeLabel: string }): Promise<void>;
 }
 
 /** What `!task` stores about the condition: its kind plus whatever it was configured with. */

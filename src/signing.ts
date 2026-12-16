@@ -15,6 +15,8 @@ export interface MessageSigner {
   kid: string;
   /** The `+freeq.at/sig` tag value for one message. */
   sigTag(doc: { body: string; from: string; msgid: string; target: string }): string;
+  /** A raw ed25519 signature over `data`, base64url without padding. */
+  signText(data: string): string;
 }
 
 /** An ed25519 signer from the 32-byte seed @freeq/bot-kit stores at ~/.freeq/bots/<name>/agent.key. */
@@ -36,6 +38,9 @@ export function signerFromSeed(seed: Uint8Array): MessageSigner {
     sigTag(doc) {
       const signature = edSign(null, Buffer.from(canonicalDocument(doc), 'utf8'), privateKey);
       return `ed25519:${kid}:${b64url(signature)}`;
+    },
+    signText(data) {
+      return b64url(edSign(null, Buffer.from(data, 'utf8'), privateKey));
     },
   };
 }

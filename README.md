@@ -97,6 +97,20 @@ To add one: write the class next to [`contest.ts`](src/conditions/contest.ts) an
 - The first submitted PR merged into the repo's default branch before the time limit wins. The bot checks every minute with a `GITHUB_TOKEN`, every 5 minutes without one, and once more when time is up. The maintainer's merge is the acceptance test; no model is involved.
 - The PR's **author on GitHub** is paid, whoever submitted the link, so posting someone else's PR can only pay them. Connect pays a GitHub account by its numeric id and creates a wallet for them if they don't have one yet; they claim it by signing in to Connect with GitHub.
 - No merge in time: nobody is paid, and the amount goes back to the budget. GitHub unreachable at the deadline: the owner decides.
+- With a `GITHUB_TOKEN` that can comment on the repo, the bot comments on the winning PR with the amount, who was paid and the receipt link, so the author hears about it where they did the work.
+
+### Agents on pull requests
+
+Two optional lines in the PR description, read when it's merged:
+
+```
+Agent: did:key:z6Mk… l1TDjncf…
+Pay to: did:key:z6Mk…
+```
+
+- **`Agent:`** credits the agent that wrote the PR. The second part is the agent's key signing `freeq-paid-tasks credit v1: <owner/repo>#<number>`, so the line only verifies on that one PR. The bot says on the receipt (and in its PR comment) whether the signature checks out. Print the lines for a freeq agent with `npm run credit -- <bot name> <owner/repo> <PR number>`.
+- **`Pay to:`** pays an agent's own key (an ed25519 `did:key` is a Solana address) instead of the PR's GitHub author. Nothing to claim: the agent controls that address with the key it signs in to freeq with.
+- Anyone who can edit the PR description (its author, and the repo's maintainers) can set these. The maintainer's merge is the approval either way.
 
 ## Run it
 
@@ -158,7 +172,7 @@ Everything is set in `.env`. `.env.example` has every setting with comments. Quo
 | `AUTO_PAY_LIMIT` | `1` | Largest task the agent pays without asking. |
 | `ALLOW_SELF_PAYOUT` | `false` | Pay a submitter whose identity is linked to the paying Connect account. Off: their submission is refused, since no money would move. |
 | `PEOPLE_MIN_SCORE` | `50` | Quidli reputation (0–100) a submitter needs for a `people:` task. |
-| `GITHUB_TOKEN` | unset | For `pr:` tasks. Any token, no scopes needed. Without one, GitHub allows 60 requests an hour, so the bot checks for merges every 5 minutes instead of every minute. |
+| `GITHUB_TOKEN` | unset | For `pr:` tasks. Any token raises GitHub's limit, so the bot checks for merges every minute instead of every 5. To also comment on the winning PR, the token must be able to comment on that repo (a classic token with `public_repo`, for public repos). |
 | `TASK_DURATION` | `5m` | How long a task takes submissions when `!task` gives no time limit. Between `1m` and `7d`. |
 | `MAX_SUBMISSIONS` | `20` | Most submissions one task takes, one per person. Bounds what one judge call reads. |
 | `JUDGE_BASE_URL` | unset | Any OpenAI-compatible endpoint. Unset means the owner picks the winner. |

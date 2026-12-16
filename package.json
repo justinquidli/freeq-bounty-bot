@@ -9,7 +9,8 @@
     "start": "node --env-file-if-exists=.env --import tsx src/main.ts",
     "mock-judge": "tsx scripts/mock-judge.ts",
     "test": "node --import tsx --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "credit": "node --import tsx scripts/credit.ts"
   },
   "dependencies": {
     "@freeq/bot-kit": "0.1.0",
