@@ -1,5 +1,5 @@
-// Quidli Connect Smart Send: POST /drop from the API key owner's embedded wallet.
-// Docs: https://connect.quid.li · MCP equivalent: connect_drop.
+// Quidli Connect: POST /drop pays from the agent wallet of the account that owns the API key.
+// Docs: https://connect.quidli.xyz · MCP equivalent: connect_drop.
 
 import type { ConnectRecipient } from './payee.ts';
 
@@ -37,7 +37,7 @@ export class ConnectClient {
     private readonly fetchImpl: typeof fetch = fetch,
   ) {}
 
-  /** GET /drop/balance: proves the key works and shows what the Connect wallet can pay. */
+  /** GET /drop/balance: proves the key works and shows what the agent wallet can pay. */
   async balance(tokenContract: string | null): Promise<BalanceResult> {
     let res: Response;
     try {
@@ -130,10 +130,25 @@ export class ConnectClient {
         continue;
       }
       const message = Array.isArray(body.message) ? body.message.join('; ') : (body.message ?? `HTTP ${res.status}`);
-      // A key restricted to other tokens (set on the key in the Connect dashboard) refuses before sending anything.
-      const hint = /not allowed to send this token/i.test(message) ? ' (this API key has a token allowlist in the Connect dashboard: add this token, or use another key)' : '';
-      return { ok: false, error: message + hint, retryable: res.status >= 500 || res.status === 429 };
+      return { ok: false, error: explainDropError(message), retryable: res.status >= 500 || res.status === 429 };
     }
     return { ok: false, error: 'Connect is still provisioning the recipient; try again shortly', retryable: true };
   }
+}
+
+/**
+ * Connect's error text is for its own API, not for a chat room. Known cases get the words people see in
+ * Connect: the agent wallet, Payments (labelled "Enable payouts" on the Payouts page today), onchain rules
+ * and limits. Anything else passes through.
+ */
+export function explainDropError(message: string): string {
+  if (/smart send is disabled|payouts are off|payments are off/i.test(message)) {
+    return 'Payments is off for this account. Turn it on at connect.quidli.xyz/payouts (the Agents page once it ships)';
+  }
+  const rule = /no active delegation on chainId (\d+)/i.exec(message);
+  if (rule) return `chain ${rule[1]} needs an onchain rule`;
+  if (/not allowed to send this token/i.test(message)) {
+    return "this API key's limits don't allow this token: add it to the key in Connect, or use another key";
+  }
+  return message;
 }

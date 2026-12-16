@@ -205,7 +205,7 @@ export class TaskBook {
       if (score === null || score < t.minScore) {
         return {
           kind: 'rejected',
-          reason: `#${id} is for people with a Quidli score of ${t.minScore}+ (yours: ${score ?? 'none'}); link accounts at connect.quid.li to build one`,
+          reason: `#${id} is for people with a Quidli score of ${t.minScore}+ (yours: ${score ?? 'none'}); link accounts at connect.quidli.xyz to build one`,
         };
       }
     }

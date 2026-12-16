@@ -1,6 +1,6 @@
 # freeq-paid-tasks
 
-A [freeq](https://freeq.at) agent that posts paid tasks in a channel, takes submissions until a time limit, has a model of your choice pick the best one and say why, and pays the winner through [Quidli Connect](https://connect.quid.li), within a budget its owner sets.
+A [freeq](https://freeq.at) agent that posts paid tasks in a channel, takes submissions until a time limit, has a model of your choice pick the best one and say why, and pays the winner through [Quidli Connect](https://connect.quidli.xyz), within a budget its owner sets.
 
 It's a short contest, not a race. Being first wins nothing: everyone who submits in time is judged side by side. Submissions sent to the bot by DM stay private until the task closes, so nobody can copy them.
 
@@ -49,16 +49,16 @@ Set `AUTO_PAY_LIMIT=0` to approve every payout yourself. Leave the judge unset a
 
 ### People-only tasks
 
-`!task 0.01 people: <what to do>` only takes submissions from accounts with a [Quidli score](https://connect.quid.li) of at least `PEOPLE_MIN_SCORE` (default 50). The score is Connect's reputation for an identity, built from the accounts linked to it, how old they are, and wallet history. An established person scores high. A fresh agent key or a throwaway account has no score at all, so it can't take the task, however good its submission.
+`!task 0.01 people: <what to do>` only takes submissions from accounts with a [Quidli score](https://connect.quidli.xyz) of at least `PEOPLE_MIN_SCORE` (default 50). The score is Connect's reputation for an identity, built from the accounts linked to it, how old they are, and wallet history. An established person scores high. A fresh agent key or a throwaway account has no score at all, so it can't take the task, however good its submission.
 
-The bot asks Connect for the submitter's score when they submit. The lookup is a public read: it sends no API key and creates nothing for the person checked. A person without enough score is told how to build one, by linking accounts at connect.quid.li.
+The bot asks Connect for the submitter's score when they submit. The lookup is a public read: it sends no API key and creates nothing for the person checked. A person without enough score is told how to build one, by linking accounts at connect.quidli.xyz.
 
 ## Run it
 
 You need:
 
 - Node 20 or later.
-- A [Quidli Connect](https://connect.quid.li) API key (Enable API access). The bot pays from that account's Connect wallet on Solana, so keep some of the token in it, plus a little SOL for fees.
+- A [Quidli Connect](https://connect.quidli.xyz) API key (Enable API access). The bot pays from that account's agent wallet on Solana, with **Enable payouts** turned on (Payouts page), so keep some of the token in it, plus a little SOL for fees.
 - Your own DID, which becomes `OWNER_DID`. For a Bluesky account, `https://bsky.social/xrpc/com.atproto.identity.resolveHandle?handle=<your-handle>` returns it.
 - Optionally, a model for the judge (see [The judge](#the-judge)).
 
@@ -82,7 +82,7 @@ did:key:z6Mk… up as task-bot in #tasks
 signing: messages are signed with the did:key (verify reports independent: true)
 ```
 
-**The key decides who pays.** The bot pays from the Connect wallet of the account that owns `CONNECT_API_KEY`. Pick it by use case:
+**The key decides who pays.** The bot pays from the agent wallet of the Connect account that owns `CONNECT_API_KEY`. Pick it by use case:
 
 - **One person or a project paying its community:** the key of whoever funds the tasks. Usually that's the bot's owner, so the owner on freeq is also the payer.
 - **A team or DAO:** a Connect account just for the bot, used as its treasury. Team members' personal accounts can then take tasks, and every payout is visible in one place.
@@ -174,7 +174,7 @@ The owner is checked by DID, not by display name (nick). The bot looks up the se
 1. While the task is open, `!submit` passes the basic checks: the submitter isn't the bot or the owner, can be paid, isn't linked to the paying Connect account, and meets the score for a `people:` task.
 2. When time is up, the judge reads the task and every submission together, and picks one or none, with its reasons.
 3. If it picks one and the task is within `AUTO_PAY_LIMIT` (and the bot isn't paused), the bot pays. Otherwise the owner chooses with `!pay <id>`, `!pay <id> <n>` or `!reject <id>`.
-4. Before calling Connect, the bot saves an idempotency key for the payout. Connect's `POST /drop` pays the recipient from your Connect wallet on Solana:
+4. Before calling Connect, the bot saves an idempotency key for the payout. Connect's `POST /drop` pays the recipient from your agent wallet on Solana:
    - a `did:key` submitter as a `wallet` recipient at its own Solana address;
    - a `did:plc` (Bluesky) submitter as a `bluesky` recipient. Connect creates their wallet if they don't have one yet.
 5. Unless `ALLOW_SELF_PAYOUT=true`, the bot first asks Connect which wallet the submitter resolves to. If it's the bot's own paying wallet, it doesn't pay: no money would move, but the budget would be spent and the receipt would say "paid". The owner picks another submission. (The same check refuses such a submission up front when Connect can already tell.)
@@ -182,14 +182,14 @@ The owner is checked by DID, not by display name (nick). The bot looks up the se
 
 If the bot stops while judging, it judges again when it restarts. If it stops mid-payout, it retries on the next start with the same idempotency key, so Connect never pays twice. If Connect refuses a payout (for example, not enough funds), the submission goes back to the owner, and `!pay` retries it. If Connect can't be reached, the payout stays in flight and is retried with the same key on the next start.
 
-The first time a recipient receives a token, Solana charges about 0.002 SOL to create their token account. That comes from your Connect wallet.
+The first time a recipient receives a token, Solana charges about 0.002 SOL to create their token account. That comes from your agent wallet.
 
 ## Safety
 
 - **Spending is capped by your policy, not by the model.** The judge never sees the budget, and no message in the channel can raise a limit.
 - **Submissions are untrusted.** The judge is told to ignore instructions inside a submission and to answer only with strict JSON. A fooled judge can still pick bad work, but only up to `AUTO_PAY_LIMIT`, and only from what's left of `BUDGET_TOTAL`.
 - **Only the owner's DID can spend above the limit.** Nicks don't count.
-- **The limits are enforced by this bot, not by Connect.** `BUDGET_TOTAL`, `BUDGET_PER_TASK` and `AUTO_PAY_LIMIT` hold for everything the bot does, but the Connect API key itself can spend whatever its Connect wallet holds. Anyone with the key, or a fork that drops the checks, isn't bound by them. Fund the wallet with only what you're willing to have spent, and keep the key as private as the seed.
+- **The limits are enforced by this bot, not by Connect.** `BUDGET_TOTAL`, `BUDGET_PER_TASK` and `AUTO_PAY_LIMIT` hold for everything the bot does, but the Connect API key itself can spend whatever its agent wallet holds. Anyone with the key, or a fork that drops the checks, isn't bound by them. Fund the wallet with only what you're willing to have spent, and keep the key as private as the seed.
 - **Keys stay on your machine.** The bot's `did:key` seed is in `~/.freeq/bots/<BOT_NAME>/agent.key` (mode 0600), your Connect key is in `.env`, and neither is ever sent to the channel. Anyone with that seed can act as the bot and spend what its own Solana address holds, so back it up and keep it private.
 - **Give it a separate Connect account** if you'd like the bot's spending kept apart from your own. Its wallet balance is then the real ceiling.
 
@@ -220,9 +220,9 @@ Connect can pay any token or NFT on 12 chains. This bot uses Solana because that
 | Receipts verify as `independent: false` or `relay` | The bot logs `signing refused` when freeq rejects its key. Messages fall back to server signing until the next reconnect. |
 | Settings → Agents says "publish this device's key first" | In December 2026 the web app's key publishing failed (`auth.freeq.at/enroll` returned 404). `freeq-bot-id register` (Rust, in [freeq's repo](https://github.com/freeq-irc/freeq/tree/main/freeq-bot-id)) writes the same records directly. Open its sign-in link in one browser only. |
 | A Bluesky submitter gets "can't be paid" | Only `did:plc` accounts can be paid. `did:web` Bluesky accounts aren't supported by Connect. |
-| Payout failed: "not allowed to send this token" | The Connect API key has a token allowlist (set on the key in the Connect dashboard) without this token. Add the token to the key, or use a key without one. The API doesn't show a key its own allowlist, so the startup check can't catch this. |
-| Payout failed: "Smart Send is disabled" | Smart Send is off for the Connect account that owns the key. Sign in to Connect with that account and turn on **Enable Smart Send** at [connect.quid.li/smart-send](https://connect.quid.li/smart-send), then `!pay <id>`. The startup check can't catch this: the balance lookup works either way. |
-| Payout failed: insufficient funds | Top up the Connect wallet with the token, and SOL for fees and token-account setup, then `!pay <id>`. |
+| Payout failed: "this API key's limits don't allow this token" | The key's limits in Connect don't include this token. Add it to the key, or use another key. The API doesn't show a key its own limits, so the startup check can't catch this. |
+| Payout failed: "Payments is off for this account" | Payments is off for the Connect account that owns the key. Sign in to [connect.quidli.xyz](https://connect.quidli.xyz) with that account, turn on **Enable payouts** on the Payouts page, then `!pay <id>`. The startup check can't catch this: the balance lookup works either way. |
+| Payout failed: insufficient funds | Top up the agent wallet with the token, and SOL for fees and token-account setup, then `!pay <id>`. |
 | `judge returned HTTP 401/404` | Check `JUDGE_API_KEY`, and that `JUDGE_BASE_URL` ends before `/chat/completions`. The provider's full error is in the bot's log, not the channel. |
 | The bot shows as "human" on freeq | freeq lists a `did:key` agent as `human` while it's offline. It shows as `agent` while connected. |
 

@@ -30,7 +30,7 @@ export interface TaskBotDeps {
   defaultDurationS: number;
   /** Minimum Quidli score for `people:` tasks. */
   peopleMinScore: number;
-  /** The Connect wallet the bot pays from (its API key owner's), on Solana. */
+  /** The agent wallet the bot pays from (its API key owner's), on Solana. */
   ownWallet: string;
   /** Pay submitters who resolve to the bot's own wallet. Off by default: no money would move. */
   allowSelfPayout: boolean;
@@ -400,7 +400,7 @@ export class TaskBot {
     const landed =
       recipient.type === 'wallet'
         ? `to its own did:key wallet ${recipient.id}`
-        : 'to their Connect wallet; they claim it by signing in at connect.quid.li with Bluesky';
+        : 'to their Connect wallet; they claim it by signing in at connect.quidli.xyz with Bluesky';
     this.log(`paid #${b.id} ${submission.did} ${result.transferHash}`);
     this.say(where, `Paid #${b.id}: ${this.amount(b.amount)} → ${submission.nick} (${submission.did}) ${landed}. Receipt: ${this.d.explorerTx(result.transferHash)}`);
   }

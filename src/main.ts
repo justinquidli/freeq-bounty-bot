@@ -74,7 +74,7 @@ const connect = new ConnectClient(env('CONNECT_API_KEY'), env('CONNECT_BASE_URL'
   const { balance } = r;
   ownWallet = balance.walletAddress;
   const fmt = (units: bigint, decimals: number) => fromBaseUnits(units, decimals);
-  console.log(`Connect wallet ${balance.walletAddress}: ${fmt(balance.token, token.decimals)} ${token.symbol}, ${fmt(balance.sol, 9)} SOL`);
+  console.log(`Agent wallet ${balance.walletAddress}: ${fmt(balance.token, token.decimals)} ${token.symbol}, ${fmt(balance.sol, 9)} SOL`);
   const largest = policy.perTask < policy.totalBudget ? policy.perTask : policy.totalBudget;
   if (token.mint !== null && balance.token < largest) {
     console.warn(`  warning: holds less ${token.symbol} than the largest task (${fmt(largest, token.decimals)}); payouts above that will fail`);

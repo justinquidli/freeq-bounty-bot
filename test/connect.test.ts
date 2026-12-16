@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ConnectClient } from '../src/connect.ts';
+import { ConnectClient, explainDropError } from '../src/connect.ts';
 
 const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const reply = (body: unknown, status = 200) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
@@ -17,7 +17,7 @@ test('a rejected key is reported as such', async () => {
   assert.deepEqual(r, { ok: false, error: 'Invalid API key', keyRejected: true });
 });
 
-test('a token-allowlist refusal explains where the restriction lives', async () => {
+test("a key whose limits exclude the token says so in Connect's words", async () => {
   const r = await new ConnectClient('k', 'https://x', reply({ message: 'This API key is not allowed to send this token on chainId 1399811149' }, 403)).drop({
     recipient: { type: 'wallet', id: 'A' },
     amount: 1n,
@@ -25,7 +25,7 @@ test('a token-allowlist refusal explains where the restriction lives', async () 
     idempotencyKey: 'i',
   });
   assert.ok(!r.ok);
-  assert.match(r.error, /token allowlist in the Connect dashboard/);
+  assert.match(r.error, /this API key's limits don't allow this token/);
   assert.equal(r.retryable, false);
 });
 
@@ -39,4 +39,12 @@ test('solanaWalletOf: a Bluesky recipient resolves through /lookup; still provis
   assert.deepEqual(await done.solanaWalletOf({ type: 'bluesky', id: 'did:plc:x' }), { ok: true, wallet: 'W' });
   const pending = new ConnectClient('k', 'https://x', reply({ status: 'processing' }));
   assert.deepEqual(await pending.solanaWalletOf({ type: 'bluesky', id: 'did:plc:x' }), { ok: true, wallet: null });
+});
+
+test("Connect's error text is mapped to the words people see in Connect", () => {
+  assert.match(explainDropError('Smart Send is disabled'), /^Payments is off for this account\. Turn it on at connect\.quidli\.xyz\/payouts/);
+  assert.match(explainDropError('Payments are off'), /^Payments is off/);
+  assert.equal(explainDropError('No active delegation on chainId 42220'), 'chain 42220 needs an onchain rule');
+  assert.match(explainDropError('This API key is not allowed to send this token'), /limits/);
+  assert.equal(explainDropError('Insufficient balance'), 'Insufficient balance');
 });
