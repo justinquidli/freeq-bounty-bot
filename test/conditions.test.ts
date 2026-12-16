@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Task } from '../src/book.ts';
 import { ContestCondition } from '../src/conditions/contest.ts';
-import { parseCondition } from '../src/conditions/index.ts';
+import { parseCondition, parseTaskPrefixes } from '../src/conditions/index.ts';
 import { GitHub, PrMergedCondition } from '../src/conditions/pr-merged.ts';
 
 const REPO = 'acme/widgets';
@@ -126,4 +126,18 @@ test('contest without a judge hands the choice to the owner', async () => {
   const pick = await new ContestCondition(null).atClose(task({ condition: { kind: 'contest' } }));
   assert.equal(pick.failed, true);
   assert.match(pick.reason, /owner picks/);
+});
+
+test('task prefixes after the time limit: pr: and people: in either order, each read once', () => {
+  const pr = { kind: 'pr-merged', repo: 'justinquidli/freeq-paid-tasks' };
+  assert.deepEqual(parseTaskPrefixes("pr:justinquidli/freeq-paid-tasks update the README example to today's paid run"), {
+    people: false,
+    condition: pr,
+    text: "update the README example to today's paid run",
+  });
+  assert.deepEqual(parseTaskPrefixes('people: pr:justinquidli/freeq-paid-tasks fix it'), { people: true, condition: pr, text: 'fix it' });
+  assert.deepEqual(parseTaskPrefixes('pr:justinquidli/freeq-paid-tasks people: fix it'), { people: true, condition: pr, text: 'fix it' });
+  assert.deepEqual(parseTaskPrefixes('people: write a haiku'), { people: true, condition: { kind: 'contest' }, text: 'write a haiku' });
+  assert.deepEqual(parseTaskPrefixes('write a haiku: about keys'), { people: false, condition: { kind: 'contest' }, text: 'write a haiku: about keys' });
+  assert.ok('error' in parseTaskPrefixes('pr:nope fix it'));
 });

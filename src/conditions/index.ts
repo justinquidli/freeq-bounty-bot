@@ -27,6 +27,33 @@ export function parseCondition(text: string): { condition: TaskCondition; text: 
   return { condition: { kind: 'contest' }, text };
 }
 
+/**
+ * Reads the optional `people:` and condition prefixes, in either order, off the front of a task's text.
+ * Each prefix is read at most once, so a later pass can't undo an earlier one.
+ */
+export function parseTaskPrefixes(text: string): { people: boolean; condition: TaskCondition; text: string } | { error: string } {
+  let people = false;
+  let condition: TaskCondition | null = null;
+  for (;;) {
+    const p = !people && /^people:\s*/i.exec(text);
+    if (p) {
+      people = true;
+      text = text.slice(p[0].length);
+      continue;
+    }
+    if (!condition && /^\w+:\S/.test(text)) {
+      const parsed = parseCondition(text);
+      if ('error' in parsed) return parsed;
+      if (parsed.condition.kind !== 'contest') {
+        condition = parsed.condition;
+        text = parsed.text;
+        continue;
+      }
+    }
+    return { people, condition: condition ?? { kind: 'contest' }, text };
+  }
+}
+
 /** The condition a task uses. Tasks saved before conditions existed are contests. */
 export function conditionFor(task: Task, c: Conditions): Condition {
   return task.condition?.kind === 'pr-merged' ? c.prMerged : c.contest;

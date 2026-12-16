@@ -4,7 +4,7 @@ import type { FreeqBot } from '@freeq/bot-kit';
 import type { Message } from '@freeq/sdk';
 import { TaskBook, type Task } from './book.ts';
 import type { ConnectClient } from './connect.ts';
-import { conditionFor, parseCondition, type Conditions } from './conditions/index.ts';
+import { conditionFor, parseTaskPrefixes, type Conditions } from './conditions/index.ts';
 import type { Pick } from './judge.ts';
 import { fromBaseUnits, recipientForDid, toBaseUnits } from './payee.ts';
 import { bodyHash, ulid, type MessageSigner } from './signing.ts';
@@ -212,24 +212,14 @@ export class TaskBot {
           text = text.slice(first.length).trim();
         }
         // `people:` and a condition prefix such as `pr:owner/repo` can come in either order.
-        let people = false;
-        let parsedCondition: ReturnType<typeof parseCondition> = { condition: { kind: 'contest' }, text };
-        for (let i = 0; i < 2; i++) {
-          const p = /^people:\s*/i.exec(text);
-          if (p) {
-            people = true;
-            text = text.slice(p[0].length);
-            continue;
-          }
-          parsedCondition = parseCondition(text);
-          if ('error' in parsedCondition) return this.say(venue, stop(parsedCondition.error));
-          text = parsedCondition.text;
-        }
-        if ('error' in parsedCondition) return this.say(venue, usage);
+        const prefixes = parseTaskPrefixes(text);
+        if ('error' in prefixes) return this.say(venue, stop(prefixes.error));
+        const { people } = prefixes;
+        text = prefixes.text;
         if (!text.trim()) return this.say(venue, usage);
         const r = this.d.book.create(text, units, {
           durationS,
-          condition: parsedCondition.condition,
+          condition: prefixes.condition,
           ...(people ? { minScore: this.d.peopleMinScore } : {}),
         });
         if (!r.ok) return this.say(venue, `Can't offer that: ${stop(r.reason)}`);
