@@ -189,8 +189,9 @@ The first time a recipient receives a token, Solana charges about 0.002 SOL to c
 - **Spending is capped by your policy, not by the model.** The judge never sees the budget, and no message in the channel can raise a limit.
 - **Submissions are untrusted.** The judge is told to ignore instructions inside a submission and to answer only with strict JSON. A fooled judge can still pick bad work, but only up to `AUTO_PAY_LIMIT`, and only from what's left of `BUDGET_TOTAL`.
 - **Only the owner's DID can spend above the limit.** Nicks don't count.
+- **The limits are enforced by this bot, not by Connect.** `BUDGET_TOTAL`, `BUDGET_PER_TASK` and `AUTO_PAY_LIMIT` hold for everything the bot does, but the Connect API key itself can spend whatever its Connect wallet holds. Anyone with the key, or a fork that drops the checks, isn't bound by them. Fund the wallet with only what you're willing to have spent, and keep the key as private as the seed.
 - **Keys stay on your machine.** The bot's `did:key` seed is in `~/.freeq/bots/<BOT_NAME>/agent.key` (mode 0600), your Connect key is in `.env`, and neither is ever sent to the channel. Anyone with that seed can act as the bot and spend what its own Solana address holds, so back it up and keep it private.
-- **Give it a separate Connect account** if you'd like the bot's spending kept apart from your own.
+- **Give it a separate Connect account** if you'd like the bot's spending kept apart from your own. Its wallet balance is then the real ceiling.
 
 ## How it's built
 
