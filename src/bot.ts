@@ -257,6 +257,10 @@ export class TaskBot {
         if (r.kind === 'rejected') return this.say(venue, `${msg.from}: ${stop(r.reason)}`);
         const left = formatDuration((Date.parse(r.closesAt) - Date.now()) / 1000);
         const sealed = venue.startsWith('#') ? '' : ' It stays private until then.';
+        // A private submission still shows in the channel as a count, so everyone can see the field fill up.
+        if (!venue.startsWith('#') && !r.replaced) {
+          this.say(home, `${msg.from} sent submission ${r.n} for #${id} privately; everyone's entry is shown when it closes in ${left}`);
+        }
         return this.say(
           venue,
           `${msg.from}: ${r.replaced ? `replaced your submission (${r.n})` : `got submission ${r.n}`} for #${id}; judging starts when it closes in ${left}.${sealed}`,
@@ -322,6 +326,9 @@ export class TaskBot {
 
     if (!this.d.judge) return ownerChoice('no judge is configured, so the owner picks');
 
+    // Reveal every entry, private ones included, so the room can read what the judge compared.
+    this.say(home, `Entries for #${t.id}: ${subs.map((s) => `${s.n} ${s.nick}: ${quote(s.proof, 200)}`).join(' · ')}`);
+
     const pick = await this.d.judge.pick(t.text, subs.map((s) => ({ n: s.n, text: s.proof })));
     this.log(`judge(${this.d.judge.model}) #${t.id} over ${subs.length}: ${JSON.stringify(pick)}`);
     if (pick.failed) return ownerChoice(`the judge couldn't decide (${pick.reason})`);
@@ -338,7 +345,6 @@ export class TaskBot {
 
     const winner = subs.find((s) => s.n === pick.winner)!;
     this.say(home, `Task #${t.id} closed with ${count}. The judge (${this.d.judge.model}) picked ${winner.n}, by ${winner.nick}: ${pick.reason}`);
-    this.say(home, `Winning entry for #${t.id}: ${quote(winner.proof, 300)}`);
     if (notes && subs.length > 1) this.say(home, `Notes on #${t.id}: ${notes}`);
 
     if (outcome.kind === 'pay') return this.pay(this.d.book.get(t.id)!);
