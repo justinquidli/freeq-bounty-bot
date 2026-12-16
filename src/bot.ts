@@ -201,7 +201,7 @@ export class TaskBot {
           home,
           `Task #${t.id}: ${this.amount(t.amount)} for "${t.text}". Open for ${formatDuration(durationS)}; then the judge reads every submission and pays the best one.${forWhom} Submit with !submit ${t.id} <your work>, here or by DM to keep it private until it closes. Sending again replaces yours.`,
         );
-        if (venue !== home) this.say(venue, `Posted #${t.id} in ${home}.`);
+        if (venue !== home) this.say(venue, `Task #${t.id} is up in ${home} (submissions there or by DM to me)`);
         return;
       }
 
