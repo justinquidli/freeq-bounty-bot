@@ -9,7 +9,10 @@
 
 export interface Verdict {
   approve: boolean;
+  /** Posted in the channel. */
   reason: string;
+  /** For the operator's log only: provider error text can include account details. */
+  detail?: string;
 }
 
 export interface JudgeConfig {
@@ -45,10 +48,11 @@ export class Judge {
       res = await this.fetchImpl(`${this.config.baseUrl.replace(/\/$/, '')}/chat/completions`, {
         method: 'POST',
         headers,
+        // Only model and messages: every OpenAI-compatible provider accepts them, while optional
+        // knobs are rejected by some (Claude 5 models refuse `temperature`, OpenAI reasoning models
+        // refuse `max_tokens`). The prompt asks for one short JSON object, so neither is needed.
         body: JSON.stringify({
           model: this.config.model,
-          temperature: 0,
-          max_tokens: 200,
           messages: [
             { role: 'system', content: SYSTEM },
             { role: 'user', content: `<task>\n${task}\n</task>\n<claim>\n${claim}\n</claim>` },
@@ -59,7 +63,10 @@ export class Judge {
     } catch (error) {
       return { approve: false, reason: `judge unreachable (${(error as Error).message})` };
     }
-    if (!res.ok) return { approve: false, reason: `judge returned HTTP ${res.status}` };
+    if (!res.ok) {
+      const detail = (await res.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);
+      return { approve: false, reason: `judge returned HTTP ${res.status}`, ...(detail ? { detail } : {}) };
+    }
 
     const body = (await res.json().catch(() => null)) as { choices?: Array<{ message?: { content?: string } }> } | null;
     return parseVerdict(body?.choices?.[0]?.message?.content ?? '');
