@@ -254,6 +254,7 @@ async function main(): Promise<void> {
 
   const apiBase = env('FREEQ_API_BASE', 'https://irc.freeq.at');
   const ownerDid = env('OWNER_DID');
+  const offererDid = env('SETTLE_OFFERER_DID', ownerDid);
   const token: TokenConfig = {
     symbol: env('TOKEN_SYMBOL', 'USDC'),
     decimals: Number(env('TOKEN_DECIMALS', '6')),
@@ -293,13 +294,13 @@ async function main(): Promise<void> {
 
   const log = (line: string) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${line}`);
   log(
-    `watching ${apiBase}/api/v1/actions for bounties by ${ownerDid}` +
+    `watching ${apiBase}/api/v1/actions for bounties by ${offererDid}` +
       `${channels.length ? ` in ${channels.join(', ')}` : ' (all channels)'}; max ${fromBaseUnits(maxPayout, token.decimals)} ${token.symbol}` +
       `${dryRun ? ' [DRY RUN]' : ''}`,
   );
 
   const tick = () =>
-    settleOnce({ apiBase, ownerDid, channels, token, maxPayout, dryRun, connect, store, saveStore, announce, log }).catch((err: unknown) =>
+    settleOnce({ apiBase, ownerDid: offererDid, channels, token, maxPayout, dryRun, connect, store, saveStore, announce, log }).catch((err: unknown) =>
       log(`poll error: ${(err as Error).message}`),
     );
 
