@@ -63,6 +63,40 @@ export class Judge {
     return this.config.model;
   }
 
+  /** One request to the same endpoint with any prompt, for conditions that need a model (e.g. reviewing a PR). One retry on a blip. */
+  async complete(system: string, user: string): Promise<{ ok: true; text: string } | { ok: false; error: string; detail?: string }> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (this.config.apiKey) headers.authorization = `Bearer ${this.config.apiKey}`;
+      let res: Response;
+      try {
+        res = await this.fetchImpl(`${this.config.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ model: this.config.model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }),
+          signal: AbortSignal.timeout(90_000),
+        });
+      } catch (error) {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, this.retryDelayMs));
+          continue;
+        }
+        return { ok: false, error: `model unreachable (${(error as Error).message})` };
+      }
+      if (!res.ok) {
+        if (attempt === 0 && (res.status === 429 || res.status >= 500)) {
+          await new Promise((r) => setTimeout(r, this.retryDelayMs));
+          continue;
+        }
+        const detail = (await res.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);
+        return { ok: false, error: `model returned HTTP ${res.status}`, ...(detail ? { detail } : {}) };
+      }
+      const body = (await res.json().catch(() => null)) as { choices?: Array<{ message?: { content?: string } }> } | null;
+      return { ok: true, text: body?.choices?.[0]?.message?.content ?? '' };
+    }
+    return { ok: false, error: 'model unreachable' };
+  }
+
   /** One retry after a network error, 429 or 5xx, so a blip doesn't hand the choice to the owner. */
   async pick(task: string, candidates: Candidate[]): Promise<Pick> {
     const first = await this.pickOnce(task, candidates);

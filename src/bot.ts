@@ -39,8 +39,8 @@ export interface TaskBotDeps {
 }
 
 const HELP = [
-  'Anyone: !tasks · !budget · !submit <id> <your work> (DM it to the bot to keep it private until the task closes)',
-  'Owner: !task <amount> [time, e.g. 5m] [people:] [pr:owner/repo] <what to do> · !pay <id> [n] · !reject <id> · !close <id> · !pause · !resume',
+  'Anyone: !tasks · !info <id> · !budget · !submit <id> <your work> (DM it to the bot to keep it private until the task closes)',
+  'Owner: !task <amount> [time, e.g. 5m] [people:] [pr|review:owner/repo] <what to do> · !pay <id> [n] · !reject <id> · !close <id> · !pause · !resume',
 ].join(' | ');
 
 /** Splits text into lines of at most `max` characters, at spaces where it can. IRC caps a line near 512 bytes. */
@@ -183,6 +183,26 @@ export class TaskBot {
         return this.say(venue, live.map(line).join(' · '));
       }
 
+      case '!info': {
+        // One task as JSON on one line, for agents: no need to parse the announcement's prose.
+        const t = this.d.book.get(Number(args.replace('#', '')));
+        if (!t) return this.say(venue, `${msg.from}: no such task`);
+        return this.say(
+          venue,
+          JSON.stringify({
+            id: t.id,
+            status: t.status,
+            amount: fromBaseUnits(BigInt(t.amount), this.d.token.decimals),
+            token: this.d.token.symbol,
+            condition: t.condition ?? { kind: 'contest' },
+            closesAt: t.closesAt,
+            submissions: t.submissions.length,
+            ...(t.minScore !== undefined ? { minReputation: t.minScore } : {}),
+            task: t.text.length > 200 ? `${t.text.slice(0, 199)}…` : t.text,
+          }),
+        );
+      }
+
       case '!budget': {
         const b = this.d.book;
         return this.say(
@@ -226,10 +246,10 @@ export class TaskBot {
         const t = r.task;
         const condition = conditionFor(t, this.d.conditions);
         const forWhom = t.minScore !== undefined ? ` People only: Quidli reputation ${t.minScore}+.` : '';
-        const privately = t.condition?.kind === 'pr-merged' ? '' : ', here or by DM to keep it private until it closes';
+        const privately = t.condition?.kind?.startsWith('pr-') ? '' : ', here or by DM to keep it private until it closes';
         this.say(
           home,
-          `Task #${t.id}: ${this.amount(t.amount)} for "${t.text}". Open for ${formatDuration(durationS)}. ${condition.howItWorks(t)}${forWhom} Submit with !submit ${t.id} <${t.condition?.kind === 'pr-merged' ? 'pull request link' : 'your work'}>${privately}. Sending again replaces yours.`,
+          `Task #${t.id}: ${this.amount(t.amount)} for "${t.text}". Open for ${formatDuration(durationS)}. ${condition.howItWorks(t)}${forWhom} Submit with !submit ${t.id} <${t.condition?.kind?.startsWith('pr-') ? 'pull request link' : 'your work'}>${privately}. Sending again replaces yours.`,
         );
         if (venue !== home) this.say(venue, `Task #${t.id} is up in ${home} (submissions there or by DM to me)`);
         return;

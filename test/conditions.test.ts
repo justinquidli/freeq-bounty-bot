@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import type { Task } from '../src/book.ts';
 import { ContestCondition } from '../src/conditions/contest.ts';
 import { parseCondition, parseTaskPrefixes } from '../src/conditions/index.ts';
-import { GitHub, PrMergedCondition } from '../src/conditions/pr-merged.ts';
+import { GitHub, PrMergedCondition, PrReviewedCondition, parseReview } from '../src/conditions/pr-merged.ts';
+import { Judge } from '../src/judge.ts';
 import { creditStatement, readCredit, readPayTo } from '../src/credit.ts';
 import { signerFromSeed } from '../src/signing.ts';
 import { solanaAddressOfDidKey } from '../src/payee.ts';
@@ -187,4 +188,74 @@ test('after paying, the bot comments on the PR; without a token it says so inste
   assert.equal(posted[0].url, 'https://api.github.com/repos/acme/widgets/issues/22/comments');
   assert.match(posted[0].body, /Paid 0\.01 USDC to @dev22 on GitHub for freeq task #7 .*written by agent did:key:zX .*Receipt: https:\/\/solscan\.io\/tx\/T/);
   await assert.rejects(new PrMergedCondition(new GitHub(undefined, fetchImpl)).afterPaid(t, paid), /no GITHUB_TOKEN/);
+});
+
+test('`!task` prefix: review:owner/repo picks pr-reviewed', () => {
+  assert.deepEqual(parseCondition('review:acme/widgets fix typo'), { condition: { kind: 'pr-reviewed', repo: 'acme/widgets' }, text: 'fix typo' });
+  assert.ok('error' in parseCondition('review:not-a-repo fix typo'));
+});
+
+test('parseReview is strict: only explicit boolean approve: true passes', () => {
+  assert.deepEqual(parseReview('{"approve": true, "reason": "looks good"}'), { approve: true, reason: 'looks good' });
+  assert.deepEqual(parseReview('{"approve": false, "reason": "misses test"}'), { approve: false, reason: 'misses test' });
+  assert.equal(parseReview('{"approve": "true", "reason": "nope"}').approve, false);
+  assert.equal(parseReview('not json at all').approve, false);
+});
+
+function reviewGithub(opts: { prObj: Record<string, unknown>; diff?: string; checkRuns?: Array<{ status: string; conclusion: string | null }> }) {
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    const accept = (init?.headers as Record<string, string> | undefined)?.accept ?? '';
+    if (url.endsWith('/check-runs?per_page=100')) return new Response(JSON.stringify({ check_runs: opts.checkRuns ?? [] }));
+    if (url.endsWith('/status')) return new Response(JSON.stringify({ state: 'pending', total_count: 0 }));
+    if (/pulls\/\d+$/.test(url) && accept.includes('diff')) return new Response(opts.diff ?? 'diff --git a/a b/a\n+ok\n');
+    if (/pulls\/\d+$/.test(url)) return new Response(JSON.stringify(opts.prObj));
+    return new Response('{}', { status: 404 });
+  }) as unknown as typeof fetch;
+  return new GitHub(undefined, fetchImpl);
+}
+
+function mockJudge(replies: string[]) {
+  let calls = 0;
+  const fetchImpl = (async () => {
+    const content = replies[Math.min(calls++, replies.length - 1)];
+    return new Response(JSON.stringify({ choices: [{ message: { content } }] }));
+  }) as unknown as typeof fetch;
+  return { judge: new Judge({ baseUrl: 'http://mock', model: 'test-model' }, fetchImpl), calls: () => calls };
+}
+
+test('pr-reviewed waits on failing or pending CI without calling the reviewer', async () => {
+  const gh = reviewGithub({
+    prObj: pr(30, { title: 'fix', head: { sha: 'abc123' } }),
+    checkRuns: [{ status: 'completed', conclusion: 'failure' }],
+  });
+  const { judge, calls } = mockJudge(['{"approve": true, "reason": "ok"}']);
+  const c = new PrReviewedCondition(gh, judge);
+  const t = task({ condition: { kind: 'pr-reviewed', repo: REPO }, submissions: [sub(1, 30)] });
+  assert.equal(await c.whileOpen(t), null);
+  assert.equal(calls(), 0);
+});
+
+test('pr-reviewed approves when checks pass, respects Pay to: and signed credit, and caches by sha', async () => {
+  const body = `Adds /health.\n\n${creditLine(REPO, 31)}\nPay to: ${AGENT}\n`;
+  const gh = reviewGithub({
+    prObj: pr(31, { title: 'add health', body, head: { sha: 'def456' } }),
+    checkRuns: [{ status: 'completed', conclusion: 'success' }],
+  });
+  const { judge, calls } = mockJudge(['{"approve": true, "reason": "adds /health cleanly"}']);
+  const c = new PrReviewedCondition(gh, judge);
+  const t = task({ condition: { kind: 'pr-reviewed', repo: REPO }, submissions: [sub(1, 31)] });
+  const pick1 = await c.whileOpen(t);
+  const pick2 = await c.whileOpen(t);
+  assert.equal(pick1?.winner, 1);
+  assert.equal(pick2?.winner, 1);
+  assert.equal(calls(), 1); // cached per pr:sha
+  assert.deepEqual(pick1?.payee, { type: 'wallet', id: solanaAddressOfDidKey(AGENT) });
+  assert.match(pick1?.credit ?? '', /signature verified/);
+});
+
+test('pr-reviewed without a reviewer hands the choice to the owner at close', async () => {
+  const gh = reviewGithub({ prObj: pr(32, { title: 'x', head: { sha: 'ghi789' } }) });
+  const pick = await new PrReviewedCondition(gh, null).atClose(task({ condition: { kind: 'pr-reviewed', repo: REPO }, submissions: [sub(1, 32)] }));
+  assert.equal(pick.failed, true);
+  assert.match(pick.reason, /no reviewer model/);
 });

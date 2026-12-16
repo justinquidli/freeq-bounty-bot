@@ -9,20 +9,22 @@
 
 import type { Task } from '../book.ts';
 import type { ContestCondition } from './contest.ts';
-import type { PrMergedCondition } from './pr-merged.ts';
+import type { PrMergedCondition, PrReviewedCondition } from './pr-merged.ts';
 import type { Condition, TaskCondition } from './types.ts';
 
 export interface Conditions {
   contest: ContestCondition;
   prMerged: PrMergedCondition;
+  prReviewed: PrReviewedCondition;
 }
 
 /** Reads an optional condition prefix off the front of the task text. */
 export function parseCondition(text: string): { condition: TaskCondition; text: string } | { error: string } {
-  const pr = /^pr:(\S+)\s+/i.exec(text);
+  const pr = /^(pr|review):(\S+)\s+/i.exec(text);
   if (pr) {
-    if (!/^[\w.-]+\/[\w.-]+$/.test(pr[1])) return { error: 'pr: takes a repo as owner/name, like pr:freeq-irc/freeq' };
-    return { condition: { kind: 'pr-merged', repo: pr[1] }, text: text.slice(pr[0].length) };
+    const prefix = pr[1].toLowerCase();
+    if (!/^[\w.-]+\/[\w.-]+$/.test(pr[2])) return { error: `${prefix}: takes a repo as owner/name, like ${prefix}:freeq-irc/freeq` };
+    return { condition: { kind: prefix === 'review' ? 'pr-reviewed' : 'pr-merged', repo: pr[2] }, text: text.slice(pr[0].length) };
   }
   return { condition: { kind: 'contest' }, text };
 }
@@ -56,5 +58,7 @@ export function parseTaskPrefixes(text: string): { people: boolean; condition: T
 
 /** The condition a task uses. Tasks saved before conditions existed are contests. */
 export function conditionFor(task: Task, c: Conditions): Condition {
-  return task.condition?.kind === 'pr-merged' ? c.prMerged : c.contest;
+  if (task.condition?.kind === 'pr-merged') return c.prMerged;
+  if (task.condition?.kind === 'pr-reviewed') return c.prReviewed;
+  return c.contest;
 }

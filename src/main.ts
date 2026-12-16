@@ -8,7 +8,7 @@ import { TaskBook, emptyState, type BookState } from './book.ts';
 import { TaskBot, parseDuration, type Token } from './bot.ts';
 import { ConnectClient, MIN_SOL_FOR_A_PAYOUT } from './connect.ts';
 import { ContestCondition } from './conditions/contest.ts';
-import { GitHub, PrMergedCondition } from './conditions/pr-merged.ts';
+import { GitHub, PrMergedCondition, PrReviewedCondition } from './conditions/pr-merged.ts';
 import { Judge } from './judge.ts';
 import { fromBaseUnits, solanaAddressOfDidKey, toBaseUnits } from './payee.ts';
 import { signerFromSeed } from './signing.ts';
@@ -109,6 +109,8 @@ const taskBot = new TaskBot({
     contest: new ContestCondition(judge),
     // GitHub allows 60 unauthenticated requests an hour; a token (any, no scopes) lifts that to 5,000.
     prMerged: new PrMergedCondition(new GitHub(process.env.GITHUB_TOKEN?.trim() || undefined), { pollMs: process.env.GITHUB_TOKEN?.trim() ? 60_000 : 300_000 }),
+    // Reviews PR diffs with the same model as the judge.
+    prReviewed: new PrReviewedCondition(new GitHub(process.env.GITHUB_TOKEN?.trim() || undefined), judge, { pollMs: process.env.GITHUB_TOKEN?.trim() ? 60_000 : 300_000 }),
   },
   signer,
   ownerDid,
