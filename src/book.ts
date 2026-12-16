@@ -1,38 +1,58 @@
-// Bounties, budget and the decisions the bot makes. No I/O beyond the
+// Tasks, budget and the decisions the bot makes. No I/O beyond the
 // load/save functions it is given, so every rule here is unit-tested.
+//
+// A task runs like a short contest: it stays open for a set time and takes
+// one submission per person (sending again replaces yours). When time is up,
+// the judge reads every submission side by side and picks the best one, or
+// none if nothing does the task. Being first wins nothing.
 //
 // Budget rules (the owner's policy, set in config):
 // - totalBudget: everything ever paid plus everything currently offered must
-//   stay under it. Offering a bounty reserves its amount.
-// - perBounty: no single bounty above it.
-// - autoPayLimit: the agent pays a claim it judges complete on its own only up
-//   to this amount. Above it, the claim waits for the owner's `!pay`.
-// - paused: no new bounties and no autonomous payouts. The owner's own `!pay`
+//   stay under it. Offering a task reserves its amount.
+// - perTask: no single task above it.
+// - autoPayLimit: the agent pays its pick on its own only up to this amount.
+//   Above it, the pick waits for the owner's `!pay`.
+// - paused: no new tasks and no autonomous payouts. The owner's own `!pay`
 //   still works.
 
 import { randomUUID } from 'node:crypto';
-import type { Verdict } from './judge.ts';
+import type { Pick } from './judge.ts';
 
-export type BountyStatus = 'open' | 'awaiting_owner' | 'paying' | 'paid' | 'closed';
+export type TaskStatus = 'open' | 'judging' | 'awaiting_owner' | 'paying' | 'paid' | 'closed';
 
-export interface Claim {
+export interface Entry {
   did: string;
   nick: string;
   proof: string;
-  verdict?: Verdict;
 }
 
-export interface Bounty {
+export interface Submission extends Entry {
+  /** Its number within the task, in order of arrival. */
+  n: number;
+  /** When it was last sent (a replacement updates this). */
+  at: string;
+  /** Set when the bot refused to pay it (for example, it resolves to the bot's own wallet). */
+  excluded?: string;
+}
+
+export interface Task {
   id: number;
-  task: string;
+  text: string;
   /** Smallest token units, as a decimal string (JSON has no bigint). */
   amount: string;
-  status: BountyStatus;
+  status: TaskStatus;
   createdAt: string;
-  /** People-only bounty: claimants need at least this Quidli score (Connect's reputation, 0–100). */
+  /** Submissions close, and judging starts, at this time. */
+  closesAt: string;
+  /** People-only task: submitters need at least this Quidli score (Connect's reputation, 0–100). */
   minScore?: number;
-  /** The claim waiting on the owner, or being paid. */
-  claim?: Claim;
+  submissions: Submission[];
+  /** The judge's decision, kept for the record. */
+  pick?: Pick;
+  /** The submission being paid, or waiting on the owner. */
+  submission?: Submission;
+  /** Why the task is waiting on the owner. */
+  holdReason?: string;
   /** Set before Connect is called, so a restart retries with the same key and never pays twice. */
   idempotencyKey?: string;
   transferHash?: string;
@@ -44,37 +64,45 @@ export interface BookState {
   paused: boolean;
   /** Smallest token units paid so far. */
   spent: string;
-  bounties: Bounty[];
+  tasks: Task[];
 }
 
 export interface Policy {
   totalBudget: bigint;
-  perBounty: bigint;
+  perTask: bigint;
   autoPayLimit: bigint;
-  /** Seconds a DID must wait between claims. */
-  claimCooldownS: number;
+  /** Most submissions one task takes. Bounds what one judge call reads. */
+  maxSubmissions: number;
 }
 
-export type ClaimDecision =
+export type SubmitResult =
   | { kind: 'rejected'; reason: string }
-  | { kind: 'judge' }
-  | { kind: 'await_owner'; reason: string };
+  | { kind: 'accepted'; n: number; replaced: boolean; closesAt: string };
 
-export type AfterVerdict = { kind: 'pay' } | { kind: 'await_owner'; reason: string } | { kind: 'rejected'; reason: string };
+/** What closing a task leads to. */
+export type Outcome =
+  | { kind: 'no_submissions' }
+  | { kind: 'no_winner' }
+  | { kind: 'pay'; submission: Submission }
+  | { kind: 'await_owner'; reason: string; submission?: Submission };
 
-export const emptyState = (): BookState => ({ nextId: 1, paused: false, spent: '0', bounties: [] });
+export const emptyState = (): BookState => ({ nextId: 1, paused: false, spent: '0', tasks: [] });
 
-const LIVE: BountyStatus[] = ['open', 'awaiting_owner', 'paying'];
+const LIVE: TaskStatus[] = ['open', 'judging', 'awaiting_owner', 'paying'];
 
-export class BountyBook {
-  private readonly lastClaimAt = new Map<string, number>();
-
+export class TaskBook {
   constructor(
     private state: BookState,
     private readonly policy: Policy,
     private readonly save: (state: BookState) => void,
     private readonly now: () => number = Date.now,
-  ) {}
+  ) {
+    // Tasks saved by older versions have no submission list or deadline.
+    for (const t of state.tasks) {
+      t.submissions ??= [];
+      t.closesAt ??= t.createdAt;
+    }
+  }
 
   get paused(): boolean {
     return this.state.paused;
@@ -86,53 +114,69 @@ export class BountyBook {
 
   /** Paid plus currently offered. */
   get committed(): bigint {
-    return this.spent + this.state.bounties.filter((b) => LIVE.includes(b.status)).reduce((sum, b) => sum + BigInt(b.amount), 0n);
+    return this.spent + this.live().reduce((sum, t) => sum + BigInt(t.amount), 0n);
   }
 
   get remaining(): bigint {
     return this.policy.totalBudget - this.committed;
   }
 
-  get(id: number): Bounty | undefined {
-    return this.state.bounties.find((b) => b.id === id);
+  get(id: number): Task | undefined {
+    return this.state.tasks.find((t) => t.id === id);
   }
 
-  live(): Bounty[] {
-    return this.state.bounties.filter((b) => LIVE.includes(b.status));
+  live(): Task[] {
+    return this.state.tasks.filter((t) => LIVE.includes(t.status));
   }
 
-  /** Bounties a restart must finish paying: their Connect call may or may not have gone through. */
-  inFlight(): Bounty[] {
-    return this.state.bounties.filter((b) => b.status === 'paying');
+  /** Tasks whose time is up and that still need judging (including any a restart interrupted mid-judging). */
+  due(): Task[] {
+    const now = this.now();
+    return this.state.tasks.filter((t) => t.status === 'judging' || (t.status === 'open' && Date.parse(t.closesAt) <= now));
   }
 
-  create(task: string, amount: bigint, opts: { minScore?: number } = {}): { ok: true; bounty: Bounty } | { ok: false; reason: string } {
+  /** Tasks a restart must finish paying: their Connect call may or may not have gone through. */
+  inFlight(): Task[] {
+    return this.state.tasks.filter((t) => t.status === 'paying');
+  }
+
+  create(
+    text: string,
+    amount: bigint,
+    opts: { durationS: number; minScore?: number },
+  ): { ok: true; task: Task } | { ok: false; reason: string } {
     if (this.state.paused) return { ok: false, reason: 'paused by the owner' };
     if (amount <= 0n) return { ok: false, reason: 'amount must be above zero' };
-    if (amount > this.policy.perBounty) return { ok: false, reason: 'over the per-bounty limit' };
+    if (amount > this.policy.perTask) return { ok: false, reason: 'over the per-task limit' };
     if (amount > this.remaining) return { ok: false, reason: 'over the remaining budget' };
-    const trimmed = task.trim();
+    if (!(opts.durationS > 0)) return { ok: false, reason: 'the time limit must be above zero' };
+    const trimmed = text.trim();
     if (!trimmed) return { ok: false, reason: 'the task is empty' };
-    const bounty: Bounty = {
+    const now = this.now();
+    const t: Task = {
       id: this.state.nextId++,
-      task: trimmed.slice(0, 400),
+      text: trimmed.slice(0, 400),
       amount: amount.toString(),
       status: 'open',
-      createdAt: new Date(this.now()).toISOString(),
+      createdAt: new Date(now).toISOString(),
+      closesAt: new Date(now + opts.durationS * 1000).toISOString(),
+      submissions: [],
       ...(opts.minScore !== undefined ? { minScore: opts.minScore } : {}),
     };
-    this.state.bounties.push(bounty);
+    this.state.tasks.push(t);
     this.save(this.state);
-    return { ok: true, bounty };
+    return { ok: true, task: t };
   }
 
-  close(id: number): Bounty | undefined {
-    const b = this.get(id);
-    if (!b || !['open', 'awaiting_owner'].includes(b.status)) return undefined;
-    b.status = 'closed';
-    delete b.claim;
+  /** The owner withdraws a task before anything is paid. Its amount returns to the budget. */
+  close(id: number): Task | undefined {
+    const t = this.get(id);
+    if (!t || !['open', 'awaiting_owner'].includes(t.status)) return undefined;
+    t.status = 'closed';
+    delete t.submission;
+    delete t.holdReason;
     this.save(this.state);
-    return b;
+    return t;
   }
 
   setPaused(paused: boolean): void {
@@ -140,124 +184,157 @@ export class BountyBook {
     this.save(this.state);
   }
 
-  /** First gate for `!claim`: is this claim even eligible, and does it go to the judge or the owner? */
-  receiveClaim(
+  /** `!submit`: one submission per DID per task; sending again replaces yours until the task closes. */
+  submit(
     id: number,
-    claim: Claim,
-    ctx: { botDid: string; ownerDid: string; payable: boolean; judgeAvailable: boolean; score?: number | null },
-  ): ClaimDecision {
-    const b = this.get(id);
-    if (!b) return { kind: 'rejected', reason: `there is no bounty #${id}` };
-    if (b.status === 'awaiting_owner') return { kind: 'rejected', reason: `#${id} already has a claim waiting on the owner` };
-    if (b.status !== 'open') return { kind: 'rejected', reason: `#${id} is ${b.status.replace('_', ' ')}` };
-    if (claim.did === ctx.botDid) return { kind: 'rejected', reason: 'the bot cannot claim its own bounty' };
-    if (claim.did === ctx.ownerDid) return { kind: 'rejected', reason: 'the owner cannot claim their own bounty' };
+    entry: Entry,
+    ctx: { botDid: string; ownerDid: string; payable: boolean; score?: number | null; selfPayout?: boolean },
+  ): SubmitResult {
+    const t = this.get(id);
+    if (!t) return { kind: 'rejected', reason: `there is no task #${id}` };
+    if (t.status !== 'open' || Date.parse(t.closesAt) <= this.now()) return { kind: 'rejected', reason: `#${id} is closed to submissions` };
+    if (entry.did === ctx.botDid) return { kind: 'rejected', reason: 'the bot cannot take its own task' };
+    if (entry.did === ctx.ownerDid) return { kind: 'rejected', reason: 'the owner cannot take their own task' };
     if (!ctx.payable) return { kind: 'rejected', reason: 'only a did:key agent or a Bluesky (did:plc) account can be paid' };
-    if (!claim.proof.trim()) return { kind: 'rejected', reason: 'add your work after the bounty number' };
-    if (b.minScore !== undefined) {
+    if (ctx.selfPayout) {
+      return { kind: 'rejected', reason: 'your account is linked to the Connect account that funds this bot, so paying you would pay itself' };
+    }
+    if (!entry.proof.trim()) return { kind: 'rejected', reason: 'add your work after the task number' };
+    if (t.minScore !== undefined) {
       const score = ctx.score ?? null;
-      if (score === null || score < b.minScore) {
+      if (score === null || score < t.minScore) {
         return {
           kind: 'rejected',
-          reason: `#${id} is for people with a Quidli score of ${b.minScore}+ (yours: ${score ?? 'none'}); link accounts at connect.quid.li to build one`,
+          reason: `#${id} is for people with a Quidli score of ${t.minScore}+ (yours: ${score ?? 'none'}); link accounts at connect.quidli.xyz to build one`,
         };
       }
     }
 
-    const last = this.lastClaimAt.get(claim.did);
-    if (last !== undefined && this.now() - last < this.policy.claimCooldownS * 1000) {
-      return { kind: 'rejected', reason: `wait ${this.policy.claimCooldownS}s between claims` };
+    const at = new Date(this.now()).toISOString();
+    const mine = t.submissions.find((s) => s.did === entry.did);
+    if (mine) {
+      Object.assign(mine, { nick: entry.nick, proof: entry.proof, at });
+      this.save(this.state);
+      return { kind: 'accepted', n: mine.n, replaced: true, closesAt: t.closesAt };
     }
-    this.lastClaimAt.set(claim.did, this.now());
-
-    if (!ctx.judgeAvailable) {
-      this.hold(b, claim);
-      return { kind: 'await_owner', reason: 'no judge is configured' };
+    if (t.submissions.length >= this.policy.maxSubmissions) {
+      return { kind: 'rejected', reason: `#${id} already has the most submissions it takes (${this.policy.maxSubmissions})` };
     }
-    return { kind: 'judge' };
-  }
-
-  /** What the judge's verdict leads to. */
-  afterVerdict(id: number, claim: Claim): AfterVerdict {
-    const b = this.get(id);
-    if (!b || b.status !== 'open') return { kind: 'rejected', reason: `#${id} is no longer open` };
-    if (!claim.verdict?.approve) return { kind: 'rejected', reason: claim.verdict?.reason ?? 'not approved' };
-    if (this.state.paused) {
-      this.hold(b, claim);
-      return { kind: 'await_owner', reason: 'the bot is paused' };
-    }
-    if (BigInt(b.amount) > this.policy.autoPayLimit) {
-      this.hold(b, claim);
-      return { kind: 'await_owner', reason: 'above the auto-pay limit' };
-    }
-    this.startPaying(b, claim);
-    return { kind: 'pay' };
-  }
-
-  /** The owner's `!pay <id>`: pays the claim waiting on them. */
-  ownerApproves(id: number): { ok: true; bounty: Bounty } | { ok: false; reason: string } {
-    const b = this.get(id);
-    if (!b) return { ok: false, reason: `there is no bounty #${id}` };
-    if (b.status !== 'awaiting_owner' || !b.claim) return { ok: false, reason: `#${id} has no claim waiting on you` };
-    this.startPaying(b, b.claim);
-    return { ok: true, bounty: b };
-  }
-
-  /** The owner's `!reject <id>`: turns down the waiting claim and reopens the bounty. */
-  ownerRejects(id: number): Bounty | undefined {
-    const b = this.get(id);
-    if (!b || b.status !== 'awaiting_owner') return undefined;
-    b.status = 'open';
-    delete b.claim;
+    const s: Submission = { ...entry, n: t.submissions.length + 1, at };
+    t.submissions.push(s);
     this.save(this.state);
-    return b;
+    return { kind: 'accepted', n: s.n, replaced: false, closesAt: t.closesAt };
   }
 
-  paid(id: number, transferHash: string): Bounty {
-    const b = this.must(id);
-    b.status = 'paid';
-    b.transferHash = transferHash;
-    b.paidAt = new Date(this.now()).toISOString();
-    this.state.spent = (this.spent + BigInt(b.amount)).toString();
+  /** Time is up: no more submissions. Returns what the judge should read, or closes the task if no one submitted. */
+  startJudging(id: number): { kind: 'no_submissions' } | { kind: 'judge'; submissions: Submission[] } {
+    const t = this.must(id);
+    if (!t.submissions.length) {
+      t.status = 'closed';
+      this.save(this.state);
+      return { kind: 'no_submissions' };
+    }
+    t.status = 'judging';
     this.save(this.state);
-    return b;
+    return { kind: 'judge', submissions: t.submissions };
   }
 
-  /** A payout the bot itself called off before sending (for example, a payment to its own wallet): the bounty reopens. */
-  cancelPayout(id: number): Bounty {
-    const b = this.must(id);
-    b.status = 'open';
-    delete b.claim;
-    delete b.idempotencyKey;
+  /** No judge configured, or the judge failed: the owner chooses from the submissions. */
+  toOwner(id: number, reason: string): Outcome {
+    return this.hold(this.must(id), reason);
+  }
+
+  /** The judge's pick: no winner returns the amount to the budget; a winner is paid, or waits on the owner. */
+  afterPick(id: number, pick: Pick): Outcome {
+    const t = this.must(id);
+    t.pick = pick;
+    if (pick.winner === null) {
+      t.status = 'closed';
+      this.save(this.state);
+      return { kind: 'no_winner' };
+    }
+    const winner = t.submissions.find((s) => s.n === pick.winner);
+    if (!winner) return this.hold(t, 'the judge picked a submission that does not exist');
+    if (this.state.paused) return this.hold(t, 'the bot is paused', winner);
+    if (BigInt(t.amount) > this.policy.autoPayLimit) return this.hold(t, 'above the auto-pay limit', winner);
+    this.startPaying(t, winner);
+    return { kind: 'pay', submission: winner };
+  }
+
+  /** The owner's `!pay <id> [n]`: pays the judge's pick, or submission n instead. */
+  ownerApproves(id: number, n?: number): { ok: true; task: Task } | { ok: false; reason: string } {
+    const t = this.get(id);
+    if (!t) return { ok: false, reason: `there is no task #${id}` };
+    if (t.status !== 'awaiting_owner') return { ok: false, reason: `#${id} isn't waiting on you` };
+    const chosen = n !== undefined ? t.submissions.find((s) => s.n === n) : t.submission;
+    if (!chosen) {
+      return { ok: false, reason: n !== undefined ? `#${id} has no submission ${n}` : `say which one: !pay ${id} <submission number>` };
+    }
+    if (chosen.excluded) return { ok: false, reason: `submission ${chosen.n} can't be paid: ${chosen.excluded}` };
+    this.startPaying(t, chosen);
+    return { ok: true, task: t };
+  }
+
+  /** The owner's `!reject <id>`: pays no one, and the amount returns to the budget. */
+  ownerRejects(id: number): Task | undefined {
+    const t = this.get(id);
+    if (!t || t.status !== 'awaiting_owner') return undefined;
+    t.status = 'closed';
+    delete t.submission;
+    delete t.holdReason;
     this.save(this.state);
-    return b;
+    return t;
+  }
+
+  paid(id: number, transferHash: string): Task {
+    const t = this.must(id);
+    t.status = 'paid';
+    t.transferHash = transferHash;
+    t.paidAt = new Date(this.now()).toISOString();
+    delete t.holdReason;
+    this.state.spent = (this.spent + BigInt(t.amount)).toString();
+    this.save(this.state);
+    return t;
+  }
+
+  /** A payout the bot called off before sending (it would pay its own wallet): that submission is out, and the owner chooses. */
+  cancelPayout(id: number, why: string): Task {
+    const t = this.must(id);
+    const s = t.submission && t.submissions.find((x) => x.n === t.submission!.n);
+    if (s) s.excluded = why;
+    delete t.idempotencyKey;
+    delete t.submission;
+    this.hold(t, why);
+    return t;
   }
 
   /** A payout Connect refused: back to the owner, with a fresh key so the next attempt is a new send. */
-  payFailed(id: number): Bounty {
-    const b = this.must(id);
-    b.status = 'awaiting_owner';
-    delete b.idempotencyKey;
-    this.save(this.state);
-    return b;
+  payFailed(id: number, reason = 'the payout failed'): Task {
+    const t = this.must(id);
+    delete t.idempotencyKey;
+    this.hold(t, reason, t.submission);
+    return t;
   }
 
-  private hold(b: Bounty, claim: Claim): void {
-    b.status = 'awaiting_owner';
-    b.claim = claim;
+  private hold(t: Task, reason: string, submission?: Submission): Outcome {
+    t.status = 'awaiting_owner';
+    t.holdReason = reason;
+    if (submission) t.submission = submission;
+    this.save(this.state);
+    return submission ? { kind: 'await_owner', reason, submission } : { kind: 'await_owner', reason };
+  }
+
+  private startPaying(t: Task, submission: Submission): void {
+    t.status = 'paying';
+    t.submission = submission;
+    delete t.holdReason;
+    t.idempotencyKey ??= randomUUID();
     this.save(this.state);
   }
 
-  private startPaying(b: Bounty, claim: Claim): void {
-    b.status = 'paying';
-    b.claim = claim;
-    b.idempotencyKey ??= randomUUID();
-    this.save(this.state);
-  }
-
-  private must(id: number): Bounty {
-    const b = this.get(id);
-    if (!b) throw new Error(`no bounty #${id}`);
-    return b;
+  private must(id: number): Task {
+    const t = this.get(id);
+    if (!t) throw new Error(`no task #${id}`);
+    return t;
   }
 }

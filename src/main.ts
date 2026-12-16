@@ -1,11 +1,11 @@
-// freeq-bounty-bot: configuration from the environment (see .env.example), then run.
+// freeq-task-bot: configuration from the environment (see .env.example), then run.
 
 import { FreeqBot } from '@freeq/bot-kit';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { BountyBook, emptyState, type BookState } from './book.ts';
-import { BountyBot, type Token } from './bot.ts';
+import { TaskBook, emptyState, type BookState } from './book.ts';
+import { TaskBot, parseDuration, type Token } from './bot.ts';
 import { ConnectClient, MIN_SOL_FOR_A_PAYOUT } from './connect.ts';
 import { Judge } from './judge.ts';
 import { fromBaseUnits, solanaAddressOfDidKey, toBaseUnits } from './payee.ts';
@@ -19,7 +19,7 @@ function env(name: string, fallback?: string): string {
   process.exit(1);
 }
 
-const name = env('BOT_NAME', 'bounty-bot');
+const name = env('BOT_NAME', 'task-bot');
 const ownerDid = env('OWNER_DID');
 const channel = env('CHANNEL').toLowerCase();
 const token: Token = {
@@ -30,10 +30,16 @@ const token: Token = {
 const units = (v: string) => toBaseUnits(v, token.decimals);
 const policy = {
   totalBudget: units(env('BUDGET_TOTAL', '5')),
-  perBounty: units(env('BUDGET_PER_BOUNTY', '2')),
+  perTask: units(env('BUDGET_PER_TASK', '2')),
   autoPayLimit: units(env('AUTO_PAY_LIMIT', '1')),
-  claimCooldownS: Number(env('CLAIM_COOLDOWN_S', '30')),
+  maxSubmissions: Number(env('MAX_SUBMISSIONS', '20')),
 };
+
+const defaultDuration = parseDuration(env('TASK_DURATION', '5m'));
+if (defaultDuration === null || defaultDuration < 60) {
+  console.error('TASK_DURATION must be a time limit of at least 1m, such as 5m, 2h or 1d.');
+  process.exit(1);
+}
 
 const judgeBaseUrl = process.env.JUDGE_BASE_URL?.trim();
 const judge = judgeBaseUrl ? new Judge({ baseUrl: judgeBaseUrl, model: env('JUDGE_MODEL'), apiKey: process.env.JUDGE_API_KEY?.trim() }) : null;
@@ -42,7 +48,7 @@ const judge = judgeBaseUrl ? new Judge({ baseUrl: judgeBaseUrl, model: env('JUDG
 const botsRoot = process.env.FREEQ_BOTS_ROOT?.trim() || join(homedir(), '.freeq', 'bots');
 const botDir = join(botsRoot, name);
 mkdirSync(botDir, { recursive: true, mode: 0o700 });
-const statePath = join(botDir, 'bounties.json');
+const statePath = join(botDir, 'tasks.json');
 let state: BookState;
 try {
   state = JSON.parse(readFileSync(statePath, 'utf8')) as BookState;
@@ -53,7 +59,7 @@ const save = (s: BookState) => {
   writeFileSync(`${statePath}.tmp`, JSON.stringify(s, null, 2), { mode: 0o600 });
   renameSync(`${statePath}.tmp`, statePath);
 };
-const book = new BountyBook(state, policy, save);
+const book = new TaskBook(state, policy, save);
 
 let ownWallet = '';
 const connect = new ConnectClient(env('CONNECT_API_KEY'), env('CONNECT_BASE_URL', 'https://api.connect.quid.li'));
@@ -68,10 +74,10 @@ const connect = new ConnectClient(env('CONNECT_API_KEY'), env('CONNECT_BASE_URL'
   const { balance } = r;
   ownWallet = balance.walletAddress;
   const fmt = (units: bigint, decimals: number) => fromBaseUnits(units, decimals);
-  console.log(`Connect wallet ${balance.walletAddress}: ${fmt(balance.token, token.decimals)} ${token.symbol}, ${fmt(balance.sol, 9)} SOL`);
-  const largest = policy.perBounty < policy.totalBudget ? policy.perBounty : policy.totalBudget;
+  console.log(`Agent wallet ${balance.walletAddress}: ${fmt(balance.token, token.decimals)} ${token.symbol}, ${fmt(balance.sol, 9)} SOL`);
+  const largest = policy.perTask < policy.totalBudget ? policy.perTask : policy.totalBudget;
   if (token.mint !== null && balance.token < largest) {
-    console.warn(`  warning: holds less ${token.symbol} than the largest bounty (${fmt(largest, token.decimals)}); payouts above that will fail`);
+    console.warn(`  warning: holds less ${token.symbol} than the largest task (${fmt(largest, token.decimals)}); payouts above that will fail`);
   }
   const solNeeded = token.mint === null ? largest + MIN_SOL_FOR_A_PAYOUT : MIN_SOL_FOR_A_PAYOUT;
   if (balance.sol < solNeeded) {
@@ -93,7 +99,7 @@ const bot = await FreeqBot.create({
 });
 
 const signer = signerFromSeed(readFileSync(join(botDir, 'agent.key')));
-const bountyBot = new BountyBot({
+const taskBot = new TaskBot({
   bot,
   book,
   connect,
@@ -103,19 +109,20 @@ const bountyBot = new BountyBot({
   homeChannel: channel,
   token,
   explorerTx: (hash) => `https://solscan.io/tx/${hash}`,
+  defaultDurationS: defaultDuration,
   peopleMinScore: Number(env('PEOPLE_MIN_SCORE', '50')),
   ownWallet,
   allowSelfPayout: env('ALLOW_SELF_PAYOUT', 'false').toLowerCase() === 'true',
 });
 
 await bot.start();
-await bountyBot.start();
+await taskBot.start();
 
 console.log(`${bot.identity.did} up as ${bot.client.nick} in ${channel}`);
 console.log(`  own Solana address: ${solanaAddressOfDidKey(bot.identity.did)}`);
-console.log(`  owner: ${ownerDid} · judge: ${judge ? judge.model : 'none (every claim goes to the owner)'}`);
+console.log(`  owner: ${ownerDid} · judge: ${judge ? judge.model : 'none (the owner picks from the submissions)'}`);
 console.log(`  state: ${statePath}`);
 
-const stop = (signal: string) => bot.stop(signal).then(() => process.exit(0));
+const stop = (signal: string) => (taskBot.stop(), bot.stop(signal)).then(() => process.exit(0));
 process.once('SIGINT', () => void stop('SIGINT'));
 process.once('SIGTERM', () => void stop('SIGTERM'));
