@@ -28,6 +28,8 @@ export interface Entry {
   proof: string;
   /** Who gets paid if this wins, when it isn't the submitter (set by the task's condition, e.g. a PR's author). */
   payee?: ConnectRecipient;
+  /** How the receipt names `payee`, e.g. "@octocat on GitHub". */
+  payeeLabel?: string;
 }
 
 export interface Submission extends Entry {
@@ -223,6 +225,8 @@ export class TaskBook {
       Object.assign(mine, { nick: entry.nick, proof: entry.proof, at });
       if (entry.payee) mine.payee = entry.payee;
       else delete mine.payee;
+      if (entry.payeeLabel) mine.payeeLabel = entry.payeeLabel;
+      else delete mine.payeeLabel;
       this.save(this.state);
       return { kind: 'accepted', n: mine.n, replaced: true, closesAt: t.closesAt };
     }
@@ -264,6 +268,11 @@ export class TaskBook {
     }
     const winner = t.submissions.find((s) => s.n === pick.winner);
     if (!winner) return this.hold(t, 'the judge picked a submission that does not exist');
+    // The condition can redirect the payout at decision time (a PR's `Pay to:` line, read at merge).
+    if (pick.payee) {
+      winner.payee = pick.payee;
+      if (pick.payeeLabel) winner.payeeLabel = pick.payeeLabel;
+    }
     if (this.state.paused) return this.hold(t, 'the bot is paused', winner);
     if (BigInt(t.amount) > this.policy.autoPayLimit) return this.hold(t, 'above the auto-pay limit', winner);
     this.startPaying(t, winner);

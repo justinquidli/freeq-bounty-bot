@@ -289,3 +289,13 @@ test('a long reason is cut at a word, with an ellipsis', () => {
   assert.ok(p.reason.length <= 600);
   assert.ok(p.reason.endsWith('because…'));
 });
+
+test('a pick can redirect the payout (Pay to:), and it is saved before paying', () => {
+  const { b, id, saves } = contest('0.5');
+  b.startJudging(id);
+  const out = b.afterPick(id, { winner: 2, reason: 'merged', notes: {}, payee: { type: 'wallet', id: AGENT_SOL }, payeeLabel: 'agent X' });
+  assert.equal(out.kind, 'pay');
+  const persisted = saves.at(-1)!.tasks.find((t) => t.id === id)!;
+  assert.deepEqual(persisted.submission?.payee, { type: 'wallet', id: AGENT_SOL });
+  assert.equal(persisted.submission?.payeeLabel, 'agent X');
+});

@@ -21,6 +21,12 @@ export interface Pick {
   failed?: boolean;
   /** For the operator's log only: provider error text can include account details. */
   detail?: string;
+  /** Set by a condition to pay someone other than the stored payee (e.g. a PR's `Pay to:` agent key). */
+  payee?: import('./payee.ts').ConnectRecipient;
+  /** How the receipt names that payee. */
+  payeeLabel?: string;
+  /** Credit for the work, shown on the receipt (e.g. a verified agent behind a PR). */
+  credit?: string;
 }
 
 export interface JudgeConfig {

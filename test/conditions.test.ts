@@ -4,6 +4,10 @@ import type { Task } from '../src/book.ts';
 import { ContestCondition } from '../src/conditions/contest.ts';
 import { parseCondition, parseTaskPrefixes } from '../src/conditions/index.ts';
 import { GitHub, PrMergedCondition } from '../src/conditions/pr-merged.ts';
+import { creditStatement, readCredit, readPayTo } from '../src/credit.ts';
+import { signerFromSeed } from '../src/signing.ts';
+import { solanaAddressOfDidKey } from '../src/payee.ts';
+import bs58 from 'bs58';
 
 const REPO = 'acme/widgets';
 const POSTED = '2026-12-16T12:00:00.000Z';
@@ -59,7 +63,7 @@ test('`!task` prefixes: pr:owner/repo picks pr-merged; nothing picks the contest
 test('pr-merged admits a PR on the task repo, opened after the task, and pays its GitHub author by id', async () => {
   const { gh } = github({ 12: pr(12) });
   const r = await new PrMergedCondition(gh).admit(task(), entry('done: https://github.com/acme/widgets/pull/12'));
-  assert.deepEqual(r, { ok: true, proof: 'https://github.com/acme/widgets/pull/12 by @dev12', payee: { type: 'github', id: '1012' } });
+  assert.deepEqual(r, { ok: true, proof: 'https://github.com/acme/widgets/pull/12 by @dev12', payee: { type: 'github', id: '1012' }, payeeLabel: '@dev12 on GitHub' });
 });
 
 test('pr-merged refuses other repos, missing PRs, PRs older than the task, and closed unmerged ones', async () => {
@@ -140,4 +144,47 @@ test('task prefixes after the time limit: pr: and people: in either order, each 
   assert.deepEqual(parseTaskPrefixes('people: write a haiku'), { people: true, condition: { kind: 'contest' }, text: 'write a haiku' });
   assert.deepEqual(parseTaskPrefixes('write a haiku: about keys'), { people: false, condition: { kind: 'contest' }, text: 'write a haiku: about keys' });
   assert.ok('error' in parseTaskPrefixes('pr:nope fix it'));
+});
+
+// An agent key for the credit tests (any 32-byte seed).
+const agent = signerFromSeed(new Uint8Array(32).fill(7));
+const AGENT = `did:key:z${bs58.encode(Buffer.concat([Buffer.from([0xed, 0x01]), Buffer.from(agent.publicKey, 'base64url')]))}`;
+const creditLine = (repo: string, n: number) => `Agent: ${AGENT} ${agent.signText(creditStatement(repo, n))}`;
+
+test('agent credit verifies only for the PR it was signed for', () => {
+  const body = `Adds /health.\n\n${creditLine(REPO, 21)}\n`;
+  assert.deepEqual(readCredit(body, REPO, 21), { did: AGENT, verified: true });
+  assert.deepEqual(readCredit(body, REPO, 22), { did: AGENT, verified: false }); // copied onto another PR
+  assert.deepEqual(readCredit(body, 'other/repo', 21), { did: AGENT, verified: false });
+  assert.equal(readCredit('no credit here', REPO, 21), null);
+});
+
+test('Pay to: names an agent key, paid at its own Solana address', () => {
+  assert.deepEqual(readPayTo(`text\nPay to: ${AGENT}\n`), { did: AGENT, wallet: solanaAddressOfDidKey(AGENT) });
+  assert.equal(readPayTo('Pay to: did:plc:aaaaaaaaaaaaaaaaaaaaaaaa'), null);
+  assert.equal(readPayTo('nothing'), null);
+});
+
+test('a merged PR with Pay to: and a signed credit pays the agent and credits it', async () => {
+  const body = `Adds /health.\n\n${creditLine(REPO, 22)}\nPay to: ${AGENT}\n`;
+  const { gh } = github({ 22: pr(22, { body, merged_at: '2026-12-17T09:00:00Z', merged_by: { login: 'maintainer' } }) });
+  const c = new PrMergedCondition(gh);
+  const pick = await c.whileOpen(task({ submissions: [sub(1, 22)] }));
+  assert.deepEqual(pick?.payee, { type: 'wallet', id: solanaAddressOfDidKey(AGENT) });
+  assert.match(pick?.credit ?? '', /written by agent did:key:.+ \(signature verified\)/);
+  assert.equal(c.winnerLabel(sub(1, 22)), "@dev22's PR (submitted by s1)");
+});
+
+test('after paying, the bot comments on the PR; without a token it says so instead', async () => {
+  const posted: Array<{ url: string; body: string }> = [];
+  const fetchImpl = (async (url: string, init: RequestInit) => {
+    posted.push({ url, body: JSON.parse(String(init.body)).body });
+    return new Response('{}', { status: 201 });
+  }) as unknown as typeof fetch;
+  const t = task({ submissions: [sub(1, 22)], pick: { winner: 1, reason: 'merged', notes: {}, credit: 'written by agent did:key:zX (signature verified)' } });
+  const paid = { amount: '0.01 USDC', txUrl: 'https://solscan.io/tx/T', payeeLabel: '@dev22 on GitHub' };
+  await new PrMergedCondition(new GitHub('tok', fetchImpl)).afterPaid(t, paid);
+  assert.equal(posted[0].url, 'https://api.github.com/repos/acme/widgets/issues/22/comments');
+  assert.match(posted[0].body, /Paid 0\.01 USDC to @dev22 on GitHub for freeq task #7 .*written by agent did:key:zX .*Receipt: https:\/\/solscan\.io\/tx\/T/);
+  await assert.rejects(new PrMergedCondition(new GitHub(undefined, fetchImpl)).afterPaid(t, paid), /no GITHUB_TOKEN/);
 });
