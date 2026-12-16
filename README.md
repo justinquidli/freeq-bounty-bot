@@ -64,6 +64,8 @@ cp .env.example .env    # fill it in (see Configuration)
 npm start
 ```
 
+Before it joins freeq, the bot checks the Connect key. It won't start with a key Connect rejects, and it warns if the wallet holds less of the token than the largest bounty, or too little SOL for fees.
+
 On first run the bot makes its `did:key` in `~/.freeq/bots/<BOT_NAME>/` and prints:
 
 ```
@@ -194,6 +196,7 @@ Connect can pay any token or NFT on 12 chains. This bot uses Solana because that
 | Receipts verify as `independent: false` or `relay` | The bot logs `signing refused` when freeq rejects its key. Messages fall back to server signing until the next reconnect. |
 | Settings → Agents says "publish this device's key first" | In December 2026 the web app's key publishing failed (`auth.freeq.at/enroll` returned 404). `freeq-bot-id register` (Rust, in [freeq's repo](https://github.com/freeq-irc/freeq/tree/main/freeq-bot-id)) writes the same records directly. Open its sign-in link in one browser only. |
 | A Bluesky claimant gets "can't be paid" | Only `did:plc` accounts can be paid. `did:web` Bluesky accounts aren't supported by Connect. |
+| Payout failed: "not allowed to send this token" | The Connect API key has a token allowlist (set on the key in the Connect dashboard) without this token. Add the token to the key, or use a key without one. The API doesn't show a key its own allowlist, so the startup check can't catch this. |
 | Payout failed: insufficient funds | Top up the Connect wallet with the token, and SOL for fees and token-account setup, then `!pay <id>`. |
 | `judge returned HTTP 401/404` | Check `JUDGE_API_KEY`, and that `JUDGE_BASE_URL` ends before `/chat/completions`. The provider's full error is in the bot's log, not the channel. |
 | The bot shows as "human" on freeq | freeq lists a `did:key` agent as `human` while it's offline. It shows as `agent` while connected. |

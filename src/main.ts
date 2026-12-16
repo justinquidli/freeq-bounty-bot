@@ -6,9 +6,9 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { BountyBook, emptyState, type BookState } from './book.ts';
 import { BountyBot, type Token } from './bot.ts';
-import { ConnectClient } from './connect.ts';
+import { ConnectClient, MIN_SOL_FOR_A_PAYOUT } from './connect.ts';
 import { Judge } from './judge.ts';
-import { solanaAddressOfDidKey, toBaseUnits } from './payee.ts';
+import { fromBaseUnits, solanaAddressOfDidKey, toBaseUnits } from './payee.ts';
 import { signerFromSeed } from './signing.ts';
 
 function env(name: string, fallback?: string): string {
@@ -55,6 +55,29 @@ const save = (s: BookState) => {
 };
 const book = new BountyBook(state, policy, save);
 
+const connect = new ConnectClient(env('CONNECT_API_KEY'), env('CONNECT_BASE_URL', 'https://api.connect.quid.li'));
+
+// Check the Connect key before going live, so a bad key fails here and not in the middle of a payout.
+{
+  const r = await connect.balance(token.mint);
+  if (!r.ok) {
+    console.error(r.keyRejected ? `Connect rejected CONNECT_API_KEY: ${r.error}` : `Can't reach Connect to check the key: ${r.error}`);
+    process.exit(1);
+  }
+  const { balance } = r;
+  const fmt = (units: bigint, decimals: number) => fromBaseUnits(units, decimals);
+  console.log(`Connect wallet ${balance.walletAddress}: ${fmt(balance.token, token.decimals)} ${token.symbol}, ${fmt(balance.sol, 9)} SOL`);
+  const largest = policy.perBounty < policy.totalBudget ? policy.perBounty : policy.totalBudget;
+  if (token.mint !== null && balance.token < largest) {
+    console.warn(`  warning: holds less ${token.symbol} than the largest bounty (${fmt(largest, token.decimals)}); payouts above that will fail`);
+  }
+  const solNeeded = token.mint === null ? largest + MIN_SOL_FOR_A_PAYOUT : MIN_SOL_FOR_A_PAYOUT;
+  if (balance.sol < solNeeded) {
+    console.warn(`  warning: under ${fmt(solNeeded, 9)} SOL; a payout to a new recipient may fail for fees and token-account rent`);
+  }
+  console.log('  note: a key can also be limited to certain tokens in the Connect dashboard; the API does not show that to the key itself');
+}
+
 const bot = await FreeqBot.create({
   name,
   ownerDid,
@@ -71,7 +94,7 @@ const signer = signerFromSeed(readFileSync(join(botDir, 'agent.key')));
 const bountyBot = new BountyBot({
   bot,
   book,
-  connect: new ConnectClient(env('CONNECT_API_KEY'), env('CONNECT_BASE_URL', 'https://api.connect.quid.li')),
+  connect,
   judge,
   signer,
   ownerDid,
