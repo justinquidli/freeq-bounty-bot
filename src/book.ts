@@ -29,6 +29,8 @@ export interface Bounty {
   amount: string;
   status: BountyStatus;
   createdAt: string;
+  /** People-only bounty: claimants need at least this Quidli score (Connect's reputation, 0–100). */
+  minScore?: number;
   /** The claim waiting on the owner, or being paid. */
   claim?: Claim;
   /** Set before Connect is called, so a restart retries with the same key and never pays twice. */
@@ -104,14 +106,21 @@ export class BountyBook {
     return this.state.bounties.filter((b) => b.status === 'paying');
   }
 
-  create(task: string, amount: bigint): { ok: true; bounty: Bounty } | { ok: false; reason: string } {
+  create(task: string, amount: bigint, opts: { minScore?: number } = {}): { ok: true; bounty: Bounty } | { ok: false; reason: string } {
     if (this.state.paused) return { ok: false, reason: 'paused by the owner' };
     if (amount <= 0n) return { ok: false, reason: 'amount must be above zero' };
     if (amount > this.policy.perBounty) return { ok: false, reason: 'over the per-bounty limit' };
     if (amount > this.remaining) return { ok: false, reason: 'over the remaining budget' };
     const trimmed = task.trim();
     if (!trimmed) return { ok: false, reason: 'the task is empty' };
-    const bounty: Bounty = { id: this.state.nextId++, task: trimmed.slice(0, 400), amount: amount.toString(), status: 'open', createdAt: new Date(this.now()).toISOString() };
+    const bounty: Bounty = {
+      id: this.state.nextId++,
+      task: trimmed.slice(0, 400),
+      amount: amount.toString(),
+      status: 'open',
+      createdAt: new Date(this.now()).toISOString(),
+      ...(opts.minScore !== undefined ? { minScore: opts.minScore } : {}),
+    };
     this.state.bounties.push(bounty);
     this.save(this.state);
     return { ok: true, bounty };
@@ -135,7 +144,7 @@ export class BountyBook {
   receiveClaim(
     id: number,
     claim: Claim,
-    ctx: { botDid: string; ownerDid: string; payable: boolean; judgeAvailable: boolean },
+    ctx: { botDid: string; ownerDid: string; payable: boolean; judgeAvailable: boolean; score?: number | null },
   ): ClaimDecision {
     const b = this.get(id);
     if (!b) return { kind: 'rejected', reason: `there is no bounty #${id}` };
@@ -145,6 +154,15 @@ export class BountyBook {
     if (claim.did === ctx.ownerDid) return { kind: 'rejected', reason: 'the owner cannot claim their own bounty' };
     if (!ctx.payable) return { kind: 'rejected', reason: 'only a did:key agent or a Bluesky (did:plc) account can be paid' };
     if (!claim.proof.trim()) return { kind: 'rejected', reason: 'add your work after the bounty number' };
+    if (b.minScore !== undefined) {
+      const score = ctx.score ?? null;
+      if (score === null || score < b.minScore) {
+        return {
+          kind: 'rejected',
+          reason: `#${id} is for people with a Quidli score of ${b.minScore}+ (yours: ${score ?? 'none'}); link accounts at connect.quid.li to build one`,
+        };
+      }
+    }
 
     const last = this.lastClaimAt.get(claim.did);
     if (last !== undefined && this.now() - last < this.policy.claimCooldownS * 1000) {

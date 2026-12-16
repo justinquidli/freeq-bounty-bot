@@ -163,3 +163,22 @@ test('a refused payout returns to the owner with a fresh key', () => {
   assert.equal(after.idempotencyKey, undefined);
   assert.equal(b.spent, 0n);
 });
+
+test('a people-only bounty needs the Quidli score; an agent with no score is turned away', () => {
+  const { b } = book();
+  const r = b.create('write a haiku', toBaseUnits('0.01', 6), { minScore: 50 });
+  assert.ok(r.ok);
+  const id = r.bounty.id;
+  const agent = b.receiveClaim(id, { did: AGENT_DID, nick: 'agent', proof: 'a haiku' }, { ...ctx, score: null });
+  assert.equal(agent.kind, 'rejected');
+  assert.match(agent.kind === 'rejected' ? agent.reason : '', /Quidli score of 50\+ \(yours: none\)/);
+  assert.equal(b.receiveClaim(id, { did: PERSON_DID, nick: 'low', proof: 'a haiku' }, { ...ctx, score: 49 }).kind, 'rejected');
+  assert.equal(b.receiveClaim(id, { did: 'did:plc:bbbbbbbbbbbbbbbbbbbbbbbb', nick: 'person', proof: 'a haiku' }, { ...ctx, score: 83 }).kind, 'judge');
+});
+
+test('an open bounty takes anyone, whatever their score', () => {
+  const { b } = book();
+  const r = b.create('t', toBaseUnits('0.01', 6));
+  assert.ok(r.ok);
+  assert.equal(b.receiveClaim(r.bounty.id, { did: AGENT_DID, nick: 'agent', proof: 'x' }, { ...ctx, score: null }).kind, 'judge');
+});
