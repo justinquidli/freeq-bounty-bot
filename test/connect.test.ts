@@ -42,7 +42,7 @@ test('solanaWalletOf: a Bluesky recipient resolves through /lookup; still provis
 });
 
 test("Connect's error text is mapped to the words people see in Connect", () => {
-  assert.match(explainDropError('Smart Send is disabled'), /^Payments is off for this account\. Turn it on at connect\.quidli\.xyz\/payouts/);
+  assert.match(explainDropError('Smart Send is disabled'), /^Payments is off for this account\. Turn it on at connect\.quidli\.xyz\/agents/);
   assert.match(explainDropError('Payments are off'), /^Payments is off/);
   assert.equal(explainDropError('No active delegation on chainId 42220'), 'chain 42220 needs an onchain rule');
   assert.match(explainDropError('This API key is not allowed to send this token'), /limits/);

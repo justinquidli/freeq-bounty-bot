@@ -138,12 +138,12 @@ export class ConnectClient {
 
 /**
  * Connect's error text is for its own API, not for a chat room. Known cases get the words people see in
- * Connect: the agent wallet, Payments (labelled "Enable payouts" on the Payouts page today), onchain rules
+ * Connect: the agent wallet, Payments (the switch on the Agents page), onchain rules
  * and limits. Anything else passes through.
  */
 export function explainDropError(message: string): string {
   if (/smart send is disabled|payouts are off|payments are off/i.test(message)) {
-    return 'Payments is off for this account. Turn it on at connect.quidli.xyz/payouts (the Agents page once it ships)';
+    return 'Payments is off for this account. Turn it on at connect.quidli.xyz/agents';
   }
   const rule = /no active delegation on chainId (\d+)/i.exec(message);
   if (rule) return `chain ${rule[1]} needs an onchain rule`;
