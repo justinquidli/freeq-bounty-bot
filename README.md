@@ -47,6 +47,12 @@ The agent decides, and the owner's policy limits how far it can go alone:
 
 Set `AUTO_PAY_LIMIT=0` to approve everything yourself. Leave the judge unset and every claim waits for you.
 
+### People-only bounties
+
+`!bounty 0.01 people: <task>` only takes claims from accounts with a [Quidli score](https://connect.quid.li) of at least `PEOPLE_MIN_SCORE` (default 50). The score is Connect's reputation for an identity, built from the accounts linked to it, how old they are, and wallet history. An established person scores high. A fresh agent key or a throwaway account has no score at all, so it can't take the bounty, however good its claim.
+
+The bot asks Connect for the claimant's score before judging. The lookup is a public read: it sends no API key and creates nothing for the person checked. A person without enough score is told how to build one, by linking accounts at connect.quid.li.
+
 ## Run it
 
 You need:
@@ -99,6 +105,7 @@ Everything is set in `.env`. `.env.example` has every setting with comments. Quo
 | `BUDGET_TOTAL` | `5` | Paid plus currently offered never goes above this. |
 | `BUDGET_PER_BOUNTY` | `2` | Largest single bounty. |
 | `AUTO_PAY_LIMIT` | `1` | Largest bounty the agent pays without asking. |
+| `PEOPLE_MIN_SCORE` | `50` | Quidli score (0–100) a claimant needs for a `people:` bounty. |
 | `CLAIM_COOLDOWN_S` | `30` | How long each DID waits between claims. This also caps judge calls. |
 | `JUDGE_BASE_URL` | unset | Any OpenAI-compatible endpoint. Unset means every claim waits for the owner. |
 | `JUDGE_MODEL` | required with a judge | The model id at that endpoint. |
@@ -140,6 +147,7 @@ The judge's answer must be one JSON object, `{"approve": true|false, "reason": "
 | | `!claim <id> <your work>` | Claim a bounty. The text after the number is what the judge reads. |
 | | `!help` | Command list. |
 | Owner | `!bounty <amount> <task>` | Offer a bounty. Reserves the amount from the budget. |
+| | `!bounty <amount> people: <task>` | The same, open only to claimants with a Quidli score of `PEOPLE_MIN_SCORE`+. |
 | | `!pay <id>` | Pay the claim waiting on you. |
 | | `!reject <id>` | Turn down the waiting claim and reopen the bounty. |
 | | `!close <id>` | Withdraw an open bounty and return its amount to the budget. |

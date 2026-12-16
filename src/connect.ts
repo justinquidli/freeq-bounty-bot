@@ -62,6 +62,24 @@ export class ConnectClient {
     return { ok: true, balance: { walletAddress: body.walletAddress ?? '', sol: held(null), token: held(tokenContract) } };
   }
 
+  /** GET /scores/{platform}/{id}: the Quidli score (0–100) of a recipient, or null when Connect has too little to go on. */
+  async quidliScore(recipient: ConnectRecipient): Promise<{ ok: true; score: number | null } | { ok: false; error: string }> {
+    let res: Response;
+    try {
+      // Keyless on purpose: a reputation check must stay a read. A keyed lookup can make
+      // Connect set up an account and wallet for the person being checked.
+      res = await this.fetchImpl(`${this.baseUrl}/scores/${recipient.type}/${encodeURIComponent(recipient.id)}`, {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      return { ok: false, error: `Connect unreachable: ${(error as Error).message}` };
+    }
+    if (!res.ok) return { ok: false, error: `Connect answered HTTP ${res.status}` };
+    const body = (await res.json().catch(() => ({}))) as { quidliScore?: unknown };
+    return { ok: true, score: typeof body.quidliScore === 'number' ? body.quidliScore : null };
+  }
+
   async drop(req: DropRequest): Promise<DropResult> {
     // 202 means Connect is still provisioning the recipient's wallet: retry with the same key.
     for (let attempt = 0; attempt < 10; attempt++) {

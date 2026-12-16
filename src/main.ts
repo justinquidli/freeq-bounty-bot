@@ -101,6 +101,7 @@ const bountyBot = new BountyBot({
   homeChannel: channel,
   token,
   explorerTx: (hash) => `https://solscan.io/tx/${hash}`,
+  peopleMinScore: Number(env('PEOPLE_MIN_SCORE', '50')),
 });
 
 await bot.start();

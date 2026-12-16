@@ -26,12 +26,14 @@ export interface BountyBotDeps {
   homeChannel: string;
   token: Token;
   explorerTx: (hash: string) => string;
+  /** Minimum Quidli score for `people:` bounties. */
+  peopleMinScore: number;
   log?: (line: string) => void;
 }
 
 const HELP = [
   'Anyone: !bounties · !budget · !claim <id> <your work>',
-  'Owner: !bounty <amount> <task> · !pay <id> · !reject <id> · !close <id> · !pause · !resume',
+  'Owner: !bounty <amount> [people:] <task> · !pay <id> · !reject <id> · !close <id> · !pause · !resume',
 ].join(' | ');
 
 export class BountyBot {
@@ -125,9 +127,12 @@ export class BountyBot {
         } catch (error) {
           return this.say(venue, `Not an amount: ${(error as Error).message}`);
         }
-        const r = this.d.book.create(m[2], units);
+        const people = /^people:\s*/i.exec(m[2]);
+        const task = people ? m[2].slice(people[0].length) : m[2];
+        const r = this.d.book.create(task, units, people ? { minScore: this.d.peopleMinScore } : {});
         if (!r.ok) return this.say(venue, `Can't offer that: ${r.reason}.`);
-        return this.say(venue, `Bounty #${r.bounty.id} open: ${this.amount(r.bounty.amount)} for "${r.bounty.task}". Claim with !claim ${r.bounty.id} <your work>.`);
+        const forWhom = r.bounty.minScore !== undefined ? ` People only: claimants need a Quidli score of ${r.bounty.minScore}+.` : '';
+        return this.say(venue, `Bounty #${r.bounty.id} open: ${this.amount(r.bounty.amount)} for "${r.bounty.task}".${forWhom} Claim with !claim ${r.bounty.id} <your work>.`);
       }
 
       case '!claim': {
@@ -136,10 +141,18 @@ export class BountyBot {
         const id = Number(m[1]);
         if (!senderDid) return this.say(venue, `${msg.from}: sign in (Bluesky, or an agent did:key) to claim; guests can't be paid.`);
         const claim: Claim = { did: senderDid, nick: msg.from, proof: m[2].slice(0, 1500) };
+        const recipient = recipientForDid(senderDid);
+        let score: number | null | undefined;
+        if (this.d.book.get(id)?.minScore !== undefined && recipient) {
+          const s = await this.d.connect.quidliScore(recipient);
+          if (!s.ok) return this.say(venue, `${msg.from}: couldn't check your Quidli score just now (${s.error}); try again shortly.`);
+          score = s.score;
+        }
         const decision = this.d.book.receiveClaim(id, claim, {
+          score,
           botDid: this.botDid,
           ownerDid: this.d.ownerDid,
-          payable: recipientForDid(senderDid) !== null,
+          payable: recipient !== null,
           judgeAvailable: this.d.judge !== null,
         });
         if (decision.kind === 'rejected') return this.say(venue, `${msg.from}: ${decision.reason}.`);
