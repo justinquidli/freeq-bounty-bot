@@ -107,7 +107,7 @@ Amounts are in token units, for example `0.5` means half a USDC.
 
 ## The judge
 
-Any endpoint that speaks the OpenAI chat-completions format works. The bot sends one request per claim to `<JUDGE_BASE_URL>/chat/completions`, with temperature 0 and a 200-token limit.
+Any endpoint that speaks the OpenAI chat-completions format works. The bot sends one request per claim to `<JUDGE_BASE_URL>/chat/completions`, containing only `model` and `messages`, which every compatible provider accepts.
 
 | Provider | `JUDGE_BASE_URL` | `JUDGE_API_KEY` from |
 |---|---|---|
@@ -195,7 +195,7 @@ Connect can pay any token or NFT on 12 chains. This bot uses Solana because that
 | Settings → Agents says "publish this device's key first" | In December 2026 the web app's key publishing failed (`auth.freeq.at/enroll` returned 404). `freeq-bot-id register` (Rust, in [freeq's repo](https://github.com/freeq-irc/freeq/tree/main/freeq-bot-id)) writes the same records directly. Open its sign-in link in one browser only. |
 | A Bluesky claimant gets "can't be paid" | Only `did:plc` accounts can be paid. `did:web` Bluesky accounts aren't supported by Connect. |
 | Payout failed: insufficient funds | Top up the Connect wallet with the token, and SOL for fees and token-account setup, then `!pay <id>`. |
-| `judge returned HTTP 401/404` | Check `JUDGE_API_KEY`, and that `JUDGE_BASE_URL` ends before `/chat/completions`. |
+| `judge returned HTTP 401/404` | Check `JUDGE_API_KEY`, and that `JUDGE_BASE_URL` ends before `/chat/completions`. The provider's full error is in the bot's log, not the channel. |
 | The bot shows as "human" on freeq | freeq lists a `did:key` agent as `human` while it's offline. It shows as `agent` while connected. |
 
 ## Limits
