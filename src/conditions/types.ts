@@ -38,4 +38,4 @@ export interface Condition {
 }
 
 /** What `!task` stores about the condition: its kind plus whatever it was configured with. */
-export type TaskCondition = { kind: 'contest' } | { kind: 'pr-merged'; repo: string };
+export type TaskCondition = { kind: 'contest' } | { kind: 'pr-merged'; repo: string } | { kind: 'pr-reviewed'; repo: string };

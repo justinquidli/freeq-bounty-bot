@@ -35,11 +35,13 @@ export interface TaskBotDeps {
   ownWallet: string;
   /** Pay submitters who resolve to the bot's own wallet. Off by default: no money would move. */
   allowSelfPayout: boolean;
+  /** DM the owner when a task gets a submission, is decided, or is paid. On by default. */
+  notifyOwner?: boolean;
   log?: (line: string) => void;
 }
 
 const HELP = [
-  'Anyone: !tasks · !budget · !submit <id> <your work> (DM it to the bot to keep it private until the task closes)',
+  'Anyone: !tasks · !info <id> · !budget · !submit <id> <your work> (DM it to the bot to keep it private until the task closes)',
   'Owner: !task <amount> [time, e.g. 5m] [people:] [pr:owner/repo] <what to do> · !pay <id> [n] · !reject <id> · !close <id> · !pause · !resume',
 ].join(' | ');
 
@@ -151,6 +153,12 @@ export class TaskBot {
     this.d.bot.client.raw(`@+freeq.at/eventid=${msgid};+freeq.at/sig=${tag} PRIVMSG ${target} :${line}`);
   }
 
+  /** A DM to the owner, so whoever posted a task hears what happens without watching the channel. */
+  private tellOwner(text: string): void {
+    if (this.d.notifyOwner === false) return;
+    this.say(this.d.ownerDid, text);
+  }
+
   private amount(units: bigint | string): string {
     return `${fromBaseUnits(BigInt(units), this.d.token.decimals)} ${this.d.token.symbol}`;
   }
@@ -181,6 +189,26 @@ export class TaskBot {
           return `#${t.id} ${this.amount(t.amount)} [${when}] ${t.text}`;
         };
         return this.say(venue, live.map(line).join(' · '));
+      }
+
+      case '!info': {
+        // One task as JSON on one line, for agents: no need to parse the announcement's prose.
+        const t = this.d.book.get(Number(args.replace('#', '')));
+        if (!t) return this.say(venue, `${msg.from}: no such task`);
+        return this.say(
+          venue,
+          JSON.stringify({
+            id: t.id,
+            status: t.status,
+            amount: fromBaseUnits(BigInt(t.amount), this.d.token.decimals),
+            token: this.d.token.symbol,
+            condition: t.condition ?? { kind: 'contest' },
+            closesAt: t.closesAt,
+            submissions: t.submissions.length,
+            ...(t.minScore !== undefined ? { minReputation: t.minScore } : {}),
+            task: t.text.length > 200 ? `${t.text.slice(0, 199)}…` : t.text,
+          }),
+        );
       }
 
       case '!budget': {
@@ -226,10 +254,10 @@ export class TaskBot {
         const t = r.task;
         const condition = conditionFor(t, this.d.conditions);
         const forWhom = t.minScore !== undefined ? ` People only: Quidli reputation ${t.minScore}+.` : '';
-        const privately = t.condition?.kind === 'pr-merged' ? '' : ', here or by DM to keep it private until it closes';
+        const privately = t.condition?.kind?.startsWith('pr-') ? '' : ', here or by DM to keep it private until it closes';
         this.say(
           home,
-          `Task #${t.id}: ${this.amount(t.amount)} for "${t.text}". Open for ${formatDuration(durationS)}. ${condition.howItWorks(t)}${forWhom} Submit with !submit ${t.id} <${t.condition?.kind === 'pr-merged' ? 'pull request link' : 'your work'}>${privately}. Sending again replaces yours.`,
+          `Task #${t.id}: ${this.amount(t.amount)} for "${t.text}". Open for ${formatDuration(durationS)}. ${condition.howItWorks(t)}${forWhom} Submit with !submit ${t.id} <${t.condition?.kind?.startsWith('pr-') ? 'pull request link' : 'your work'}>${privately}. Sending again replaces yours.`,
         );
         if (venue !== home) this.say(venue, `Task #${t.id} is up in ${home} (submissions there or by DM to me)`);
         return;
@@ -278,6 +306,8 @@ export class TaskBot {
         if (r.kind === 'rejected') return this.say(venue, `${msg.from}: ${stop(r.reason)}`);
         const left = formatDuration((Date.parse(r.closesAt) - Date.now()) / 1000);
         const sealed = venue.startsWith('#') ? '' : ' It stays private until then.';
+        // One DM when a task gets going, not one per submission: the rest comes with the outcome.
+        if (!r.replaced && r.n === 1) this.tellOwner(`#${id} has its first submission, from ${msg.from}. You'll hear again when it's decided (by the time it closes in ${left}).`);
         // A private submission still shows in the channel as a count, so everyone can see the field fill up.
         if (!venue.startsWith('#') && !r.replaced) {
           this.say(home, `${msg.from} sent submission ${r.n} for #${id} privately; everyone's entry is shown when it closes in ${left}`);
@@ -373,6 +403,7 @@ export class TaskBot {
       this.d.book.toOwner(t.id, pick.reason);
       const list = subs.map((s) => `${s.n} ${s.nick}: ${quote(s.proof, 80)}`).join(' · ');
       this.say(home, `${lead} Not decided: ${pick.reason}. Owner: !pay ${t.id} <n> to pay one, or !reject ${t.id}. ${list}`);
+      this.tellOwner(`#${t.id} needs you: ${pick.reason}. Reply !pay ${t.id} <n> or !reject ${t.id}. ${list}`);
       return;
     }
 
@@ -382,6 +413,7 @@ export class TaskBot {
 
     if (outcome.kind === 'no_winner') {
       this.say(home, `${lead} ${condition.decidedBy()} picked none: ${pick.reason} ${this.amount(t.amount)} back in the budget.`);
+      this.tellOwner(`#${t.id} closed with no winner: ${pick.reason} ${this.amount(t.amount)} back in your budget.`);
       if (notes) this.say(home, `Notes on #${t.id}: ${notes}`);
       return;
     }
@@ -394,6 +426,7 @@ export class TaskBot {
     if (outcome.kind === 'pay') return this.pay(this.d.book.get(t.id)!);
     if (outcome.kind === 'await_owner') {
       this.say(home, `#${t.id} waits on the owner (${outcome.reason}). Owner: !pay ${t.id} to pay ${winner.nick}, !pay ${t.id} <n> to pay another submission, or !reject ${t.id}.`);
+      this.tellOwner(`#${t.id} needs you (${outcome.reason}): ${condition.decidedBy()} picked ${winner.n}, ${label}. Reply !pay ${t.id}, !pay ${t.id} <n> or !reject ${t.id}.`);
     }
   }
 
@@ -411,6 +444,7 @@ export class TaskBot {
         this.log(`payout #${b.id}: couldn't check the recipient's wallet: ${resolved.error}`);
         this.d.book.payFailed(b.id, 'couldn\'t check the recipient\'s wallet');
         this.say(where, `Payout for #${b.id} is on hold: couldn't check the recipient's wallet (${resolved.error}). Owner: !pay ${b.id} to retry.`);
+        this.tellOwner(`Payout for #${b.id} is on hold: couldn't check the recipient's wallet (${resolved.error}). Reply !pay ${b.id} to retry.`);
         return;
       }
       if (resolved.wallet === this.d.ownWallet) {
@@ -437,6 +471,7 @@ export class TaskBot {
       }
       this.d.book.payFailed(b.id, 'Connect refused the payout');
       this.say(where, `Payout for #${b.id} failed: ${result.error}. Owner: !pay ${b.id} to retry.`);
+      this.tellOwner(`Payout for #${b.id} failed: ${result.error}. Reply !pay ${b.id} to retry.`);
       return;
     }
 
@@ -450,6 +485,7 @@ export class TaskBot {
     const txUrl = this.d.explorerTx(result.transferHash);
     this.log(`paid #${b.id} ${recipient.type}:${recipient.id} ${result.transferHash}`);
     this.say(where, `Paid #${b.id}: ${this.amount(b.amount)} → ${to} ${landed}${credit}. Receipt: ${txUrl}`);
+    this.tellOwner(`Paid #${b.id}: ${this.amount(b.amount)} → ${to}. Receipt: ${txUrl}`);
     const condition = conditionFor(b, this.d.conditions);
     if (condition.afterPaid) {
       condition
