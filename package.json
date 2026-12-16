@@ -1,7 +1,7 @@
 {
-  "name": "freeq-bounty-bot",
+  "name": "freeq-paid-tasks",
   "version": "0.1.0",
-  "description": "A freeq agent that posts bounties in a channel, judges claims with any OpenAI-compatible model, and pays through Quidli Connect within an owner-set budget.",
+  "description": "A freeq agent that posts tasks in a channel, judges submissions with any OpenAI-compatible model, and pays through Quidli Connect within an owner-set budget.",
   "license": "MIT",
   "type": "module",
   "engines": { "node": ">=20" },

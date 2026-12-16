@@ -12,27 +12,42 @@ function capture(answer: unknown, status = 200) {
 }
 
 const reply = (content: string) => ({ choices: [{ message: { role: 'assistant', content } }] });
+const two = [{ n: 1, text: 'an old pond' }, { n: 2, text: 'a frog jumps in' }];
 
 test('sends only model and messages, so any OpenAI-compatible provider accepts it', async () => {
-  const { calls, fetchImpl } = capture(reply('{"approve": true, "reason": "done"}'));
+  const { calls, fetchImpl } = capture(reply('{"winner": 2, "reason": "vivid", "notes": {"1": "flat"}}'));
   const judge = new Judge({ baseUrl: 'https://api.anthropic.com/v1/', model: 'claude-haiku-5-5', apiKey: 'k' }, fetchImpl);
-  const verdict = await judge.judge('task', 'claim');
-  assert.deepEqual(verdict, { approve: true, reason: 'done' });
+  const pick = await judge.pick('write a haiku', two);
+  assert.deepEqual(pick, { winner: 2, reason: 'vivid', notes: { '1': 'flat' } });
+  const user = (calls[0].body.messages as Array<{ role: string; content: string }>)[1].content;
+  assert.match(user, /<submission n="1">\nan old pond\n<\/submission>\n<submission n="2">/);
   assert.equal(calls[0].url, 'https://api.anthropic.com/v1/chat/completions');
   assert.deepEqual(Object.keys(calls[0].body).sort(), ['messages', 'model']);
   assert.equal(calls[0].headers.authorization, 'Bearer k');
 });
 
 test('no key, no authorization header (local models)', async () => {
-  const { calls, fetchImpl } = capture(reply('{"approve": false, "reason": "no"}'));
-  await new Judge({ baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama' }, fetchImpl).judge('t', 'c');
+  const { calls, fetchImpl } = capture(reply('{"winner": null, "reason": "no"}'));
+  await new Judge({ baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama' }, fetchImpl).pick('t', two);
   assert.equal(calls[0].headers.authorization, undefined);
 });
 
-test('an HTTP error is a no; the provider text goes to the log, never the channel', async () => {
+test('an HTTP error is a failed pick (the owner decides); the provider text goes to the log, never the channel', async () => {
   const { fetchImpl } = capture('{"error":{"message":"Incorrect API key provided: sk-...abcd"}}', 401);
-  const verdict = await new Judge({ baseUrl: 'https://x/v1', model: 'm' }, fetchImpl).judge('t', 'c');
-  assert.equal(verdict.approve, false);
-  assert.equal(verdict.reason, 'judge returned HTTP 401');
-  assert.match(verdict.detail ?? '', /Incorrect API key/);
+  const pick = await new Judge({ baseUrl: 'https://x/v1', model: 'm' }, fetchImpl, 0).pick('t', two);
+  assert.equal(pick.failed, true);
+  assert.equal(pick.reason, 'judge returned HTTP 401');
+  assert.match(pick.detail ?? '', /Incorrect API key/);
+});
+
+test('a network error or 5xx is retried once before the owner decides', async () => {
+  let n = 0;
+  const fetchImpl = (async () => {
+    n++;
+    if (n === 1) throw new Error('fetch failed');
+    return new Response(JSON.stringify(reply('{"winner": 1, "reason": "ok"}')));
+  }) as unknown as typeof fetch;
+  const pick = await new Judge({ baseUrl: 'https://x/v1', model: 'm' }, fetchImpl, 0).pick('t', two);
+  assert.equal(n, 2);
+  assert.equal(pick.winner, 1);
 });
