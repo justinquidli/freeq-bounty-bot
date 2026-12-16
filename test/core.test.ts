@@ -182,3 +182,19 @@ test('an open bounty takes anyone, whatever their score', () => {
   assert.ok(r.ok);
   assert.equal(b.receiveClaim(r.bounty.id, { did: AGENT_DID, nick: 'agent', proof: 'x' }, { ...ctx, score: null }).kind, 'judge');
 });
+
+test('a payout called off by the bot reopens the bounty with no claim and no spend', () => {
+  const { b } = book();
+  const r = b.create('t', toBaseUnits('0.01', 6));
+  assert.ok(r.ok);
+  const claim = { did: PERSON_DID, nick: 'p', proof: 'x', verdict: approved };
+  b.receiveClaim(r.bounty.id, claim, ctx);
+  b.afterVerdict(r.bounty.id, claim);
+  assert.equal(b.get(r.bounty.id)!.status, 'paying');
+  b.cancelPayout(r.bounty.id);
+  const after = b.get(r.bounty.id)!;
+  assert.equal(after.status, 'open');
+  assert.equal(after.claim, undefined);
+  assert.equal(after.idempotencyKey, undefined);
+  assert.equal(b.spent, 0n);
+});

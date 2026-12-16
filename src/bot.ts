@@ -28,6 +28,10 @@ export interface BountyBotDeps {
   explorerTx: (hash: string) => string;
   /** Minimum Quidli score for `people:` bounties. */
   peopleMinScore: number;
+  /** The Connect wallet the bot pays from (its API key owner's), on Solana. */
+  ownWallet: string;
+  /** Pay claimants who resolve to the bot's own wallet. Off by default: no money would move. */
+  allowSelfPayout: boolean;
   log?: (line: string) => void;
 }
 
@@ -204,6 +208,25 @@ export class BountyBot {
     const claim = b.claim!;
     const recipient = recipientForDid(claim.did)!;
     const where = venue ?? this.d.homeChannel;
+
+    // A claimant whose identity is linked to the paying Connect account would be paid by itself:
+    // no money moves, the budget is spent anyway, and the receipt would say "paid".
+    if (!this.d.allowSelfPayout) {
+      const resolved = await this.d.connect.solanaWalletOf(recipient);
+      if (!resolved.ok) {
+        this.log(`payout #${b.id}: couldn't check the recipient's wallet: ${resolved.error}`);
+        this.d.book.payFailed(b.id);
+        this.say(where, `Payout for #${b.id} is on hold: couldn't check the recipient's wallet (${resolved.error}). Owner: !pay ${b.id} to retry.`);
+        return;
+      }
+      if (resolved.wallet === this.d.ownWallet) {
+        this.d.book.cancelPayout(b.id);
+        this.log(`payout #${b.id} refused: ${claim.did} resolves to the bot's own wallet ${this.d.ownWallet}`);
+        this.say(where, `${claim.nick}: #${b.id} can't be paid to you: your account is linked to the Connect account that funds this bot, so it would pay itself. The bounty is open again.`);
+        return;
+      }
+    }
+
     const result = await this.d.connect.drop({
       recipient,
       amount: BigInt(b.amount),

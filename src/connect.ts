@@ -62,6 +62,28 @@ export class ConnectClient {
     return { ok: true, balance: { walletAddress: body.walletAddress ?? '', sol: held(null), token: held(tokenContract) } };
   }
 
+  /**
+   * POST /lookup: the Solana wallet Connect pays this recipient at. null while Connect is still
+   * provisioning a first-time recipient (they can't be the payer then). Wallet recipients are their own address.
+   */
+  async solanaWalletOf(recipient: ConnectRecipient): Promise<{ ok: true; wallet: string | null } | { ok: false; error: string }> {
+    if (recipient.type === 'wallet') return { ok: true, wallet: recipient.id };
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.baseUrl}/lookup`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json', 'x-api-key': this.apiKey },
+        body: JSON.stringify({ recipients: [recipient] }),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (error) {
+      return { ok: false, error: `Connect unreachable: ${(error as Error).message}` };
+    }
+    if (!res.ok) return { ok: false, error: `Connect answered HTTP ${res.status}` };
+    const body = (await res.json().catch(() => ({}))) as { status?: string; results?: Array<{ solWalletAddress?: string | null }> };
+    return { ok: true, wallet: body.status === 'completed' ? (body.results?.[0]?.solWalletAddress ?? null) : null };
+  }
+
   /** GET /scores/{platform}/{id}: the Quidli score (0–100) of a recipient, or null when Connect has too little to go on. */
   async quidliScore(recipient: ConnectRecipient): Promise<{ ok: true; score: number | null } | { ok: false; error: string }> {
     let res: Response;

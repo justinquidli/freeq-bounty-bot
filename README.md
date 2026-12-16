@@ -82,6 +82,12 @@ did:key:z6Mk… up as bounty-bot in #bounties
 signing: messages are signed with the did:key (verify reports independent: true)
 ```
 
+**The key decides who pays.** The bot pays from the Connect wallet of the account that owns `CONNECT_API_KEY`. Pick it by use case:
+
+- **One person or a project paying its community:** the key of whoever funds the bounties. Usually that's the bot's owner, so the owner on freeq is also the payer.
+- **A team or DAO:** a Connect account just for the bot, used as its treasury. Team members' personal accounts can then claim, and every payout is visible in one place.
+- **Testing with your own key:** claims from any account linked to your Connect account would pay you back to yourself. The bot refuses those by default (see `ALLOW_SELF_PAYOUT`).
+
 **Show yourself as its owner on freeq.** Add the bot's DID under Settings → Agents in the freeq web app, or run `freeq-bot-id register --owner <your-handle> <bot-did>` (see [Troubleshooting](#troubleshooting) if the web app refuses), then restart the bot. Once that's done, `GET https://irc.freeq.at/api/v1/actors/<bot-did>` shows your DID with `_verified: true`. Payouts work without this step, but readers then see an anonymous key, not "an agent you run".
 
 **Try it without a model or real money first.** Run `npm run mock-judge` in another terminal and point `JUDGE_BASE_URL` at it (see below). Use small amounts while you test: every payout is a real transaction.
@@ -105,6 +111,7 @@ Everything is set in `.env`. `.env.example` has every setting with comments. Quo
 | `BUDGET_TOTAL` | `5` | Paid plus currently offered never goes above this. |
 | `BUDGET_PER_BOUNTY` | `2` | Largest single bounty. |
 | `AUTO_PAY_LIMIT` | `1` | Largest bounty the agent pays without asking. |
+| `ALLOW_SELF_PAYOUT` | `false` | Pay a claimant whose identity is linked to the paying Connect account. Off: such a claim is refused and the bounty reopens, since no money would move. |
 | `PEOPLE_MIN_SCORE` | `50` | Quidli score (0–100) a claimant needs for a `people:` bounty. |
 | `CLAIM_COOLDOWN_S` | `30` | How long each DID waits between claims. This also caps judge calls. |
 | `JUDGE_BASE_URL` | unset | Any OpenAI-compatible endpoint. Unset means every claim waits for the owner. |
@@ -163,7 +170,8 @@ The owner is checked by DID, not nick. The bot looks up the sender's DID from fr
 4. Before calling Connect, the bot saves an idempotency key for the payout. Connect's `POST /drop` pays the recipient from your Connect wallet on Solana:
    - a `did:key` claimant as a `wallet` recipient at its own Solana address;
    - a `did:plc` (Bluesky) claimant as a `bluesky` recipient. Connect creates their wallet if they don't have one yet.
-5. The bot posts a receipt with the transaction link, signed with its own `did:key`.
+5. Unless `ALLOW_SELF_PAYOUT=true`, the bot first asks Connect which wallet the claimant resolves to. If it's the bot's own paying wallet, it doesn't pay: no money would move, but the budget would be spent and the receipt would say "paid". The bounty reopens.
+6. The bot posts a receipt with the transaction link, signed with its own `did:key`.
 
 If the bot stops mid-payout, it retries on the next start with the same idempotency key, so Connect never pays twice. If Connect refuses a payout (for example, not enough funds), the claim goes back to the owner, and `!pay` retries it. If Connect can't be reached, the payout stays in flight and is retried with the same key on the next start.
 

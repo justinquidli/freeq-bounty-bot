@@ -28,3 +28,15 @@ test('a token-allowlist refusal explains where the restriction lives', async () 
   assert.match(r.error, /token allowlist in the Connect dashboard/);
   assert.equal(r.retryable, false);
 });
+
+test('solanaWalletOf: a wallet recipient is its own address, with no call to Connect', async () => {
+  const c = new ConnectClient('k', 'https://x', (async () => { throw new Error('must not be called'); }) as unknown as typeof fetch);
+  assert.deepEqual(await c.solanaWalletOf({ type: 'wallet', id: 'AGENT' }), { ok: true, wallet: 'AGENT' });
+});
+
+test('solanaWalletOf: a Bluesky recipient resolves through /lookup; still provisioning means not the payer', async () => {
+  const done = new ConnectClient('k', 'https://x', reply({ status: 'completed', results: [{ solWalletAddress: 'W' }] }));
+  assert.deepEqual(await done.solanaWalletOf({ type: 'bluesky', id: 'did:plc:x' }), { ok: true, wallet: 'W' });
+  const pending = new ConnectClient('k', 'https://x', reply({ status: 'processing' }));
+  assert.deepEqual(await pending.solanaWalletOf({ type: 'bluesky', id: 'did:plc:x' }), { ok: true, wallet: null });
+});
