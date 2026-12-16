@@ -10,8 +10,7 @@
     "mock-judge": "tsx scripts/mock-judge.ts",
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "credit": "node --import tsx scripts/credit.ts",
-    "worker": "node --env-file-if-exists=.env.worker --import tsx examples/worker.ts"
+    "credit": "node --import tsx scripts/credit.ts"
   },
   "dependencies": {
     "@freeq/bot-kit": "0.1.0",

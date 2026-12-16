@@ -121,7 +121,6 @@ const taskBot = new TaskBot({
   peopleMinScore: Number(env('PEOPLE_MIN_SCORE', '50')),
   ownWallet,
   allowSelfPayout: env('ALLOW_SELF_PAYOUT', 'false').toLowerCase() === 'true',
-  notifyOwner: env('NOTIFY_OWNER', 'true').toLowerCase() !== 'false',
 });
 
 await bot.start();

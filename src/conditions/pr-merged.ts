@@ -75,9 +75,10 @@ export class GitHub {
       const runs = ((await runsRes.json()) as { check_runs?: Array<{ status: string; conclusion: string | null }> }).check_runs ?? [];
       const status = (await statusRes.json()) as { state?: string; total_count?: number };
       if (!runs.length && !status.total_count) return 'none';
-      if (runs.some((r) => r.status !== 'completed') || status.state === 'pending') return 'pending';
+      const hasStatus = (status.total_count ?? 0) > 0;
+      if (runs.some((r) => r.status !== 'completed') || (hasStatus && status.state === 'pending')) return 'pending';
       const ok = (c: string | null) => c === 'success' || c === 'neutral' || c === 'skipped';
-      if (runs.some((r) => !ok(r.conclusion)) || status.state === 'failure' || status.state === 'error') return 'failed';
+      if (runs.some((r) => !ok(r.conclusion)) || (hasStatus && (status.state === 'failure' || status.state === 'error'))) return 'failed';
       return 'passed';
     } catch {
       return 'error';
