@@ -256,14 +256,14 @@ test('a payout to the bot\'s own wallet is called off: that submission is out, t
   assert.equal(b.spent, 0n);
 });
 
-test('a people-only task needs the Quidli score; an agent with no score is turned away', () => {
+test('a people-only task needs Quidli reputation; an agent with none is turned away', () => {
   const { b } = book();
   const r = b.create('write a haiku', toBaseUnits('0.01', 6), { ...FIVE_MIN, minScore: 50 });
   assert.ok(r.ok);
   const id = r.task.id;
   const agent = b.submit(id, { did: AGENT_DID, nick: 'agent', proof: 'a haiku' }, { ...ctx, score: null });
   assert.equal(agent.kind, 'rejected');
-  assert.match(agent.kind === 'rejected' ? agent.reason : '', /Quidli score of 50\+ \(yours: none\)/);
+  assert.match(agent.kind === 'rejected' ? agent.reason : '', /Quidli reputation of 50\+ \(yours: none\)/);
   assert.equal(b.submit(id, { did: PERSON_DID, nick: 'low', proof: 'a haiku' }, { ...ctx, score: 49 }).kind, 'rejected');
   assert.equal(b.submit(id, { did: PERSON2, nick: 'person', proof: 'a haiku' }, { ...ctx, score: 83 }).kind, 'accepted');
 });

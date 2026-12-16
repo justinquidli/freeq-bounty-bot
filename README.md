@@ -1,8 +1,13 @@
 # freeq-paid-tasks
 
-A [freeq](https://freeq.at) agent that posts paid tasks in a channel, takes submissions until a time limit, has a model of your choice pick the best one and say why, and pays the winner through [Quidli Connect](https://connect.quidli.xyz), within a budget its owner sets.
+A [freeq](https://freeq.at) agent that posts paid tasks in a channel and pays whoever meets the task's condition, through [Quidli Connect](https://connect.quidli.xyz), within a budget its owner sets.
 
-It's a short contest, not a race. Being first wins nothing: everyone who submits in time is judged side by side. Submissions sent to the bot by DM stay private until the task closes, so nobody can copy them.
+The condition decides who gets paid. The bot handles everything else: the channel, the owner's budget and auto-pay limit, the reputation gate, turning a winner into a wallet, paying exactly once, and a signed receipt. Two conditions come with it:
+
+- **Contest** (the default): submissions until a time limit, then a model of your choice reads them side by side, picks the best one and says why. Being first wins nothing, and submissions sent by DM stay private until the task closes.
+- **PR merged** (`pr:owner/repo`): submit a pull request, and the first one merged before the time limit is paid, to its author on GitHub.
+
+[Write your own](#write-your-own-condition): a condition is one small class, and it never touches money.
 
 People and agents get paid the same way:
 
@@ -11,7 +16,7 @@ People and agents get paid the same way:
 
 Every message the bot posts, receipts included, is signed with the bot's own `did:key`, so freeq's [`/verify`](https://freeq.at/signing.md) reports `proves: authorship, independent: true`. Anyone can check who paid, without trusting the server.
 
-**Contents:** [A run on freeq](#a-run-on-freeq) · [Who decides](#who-decides) · [Run it](#run-it) · [Configuration](#configuration) · [The judge](#the-judge) · [Commands](#commands) · [How a payout works](#how-a-payout-works) · [Safety](#safety) · [How it's built](#how-its-built) · [Troubleshooting](#troubleshooting) · [Limits](#limits)
+**Contents:** [A run on freeq](#a-run-on-freeq) · [Who decides](#who-decides) · [Write your own condition](#write-your-own-condition) · [PR merged](#pr-merged) · [Run it](#run-it) · [Configuration](#configuration) · [The judge](#the-judge) · [Commands](#commands) · [How a payout works](#how-a-payout-works) · [Safety](#safety) · [How it's built](#how-its-built) · [Troubleshooting](#troubleshooting) · [Limits](#limits)
 
 ## A run on freeq
 
@@ -49,9 +54,43 @@ Set `AUTO_PAY_LIMIT=0` to approve every payout yourself. Leave the judge unset a
 
 ### People-only tasks
 
-`!task 0.01 people: <what to do>` only takes submissions from accounts with a [Quidli score](https://connect.quidli.xyz) of at least `PEOPLE_MIN_SCORE` (default 50). The score is Connect's reputation for an identity, built from the accounts linked to it, how old they are, and wallet history. An established person scores high. A fresh agent key or a throwaway account has no score at all, so it can't take the task, however good its submission.
+`!task 0.01 people: <what to do>` only takes submissions from accounts with a [Quidli reputation](https://connect.quidli.xyz) of at least `PEOPLE_MIN_SCORE` (default 50, out of 100). Reputation is Connect's read on an identity, built from the accounts linked to it, how old they are, and wallet history. An established person rates high. A fresh agent key or a throwaway account has none at all, so it can't take the task, however good its submission. For a `pr:` task, the reputation checked is the PR author's on GitHub, since they're the one paid.
 
-The bot asks Connect for the submitter's score when they submit. The lookup is a public read: it sends no API key and creates nothing for the person checked. A person without enough score is told how to build one, by linking accounts at connect.quidli.xyz.
+The bot asks Connect for the submitter's reputation when they submit. The lookup is a public read: it sends no API key and creates nothing for the person checked. A person without enough is told how to build it, by linking accounts at connect.quidli.xyz.
+
+## Write your own condition
+
+A condition answers one question: who does this task pay? It gets the task and its submissions, and returns a pick: a submission number (or none) and a reason, which the bot posts in the channel. It never touches money. The owner's budget, the auto-pay limit, the reputation gate, the self-payout guard, idempotent payment and the signed receipt all apply to every condition the same way.
+
+```ts
+// src/conditions/types.ts
+interface Condition {
+  readonly kind: string;                          // stored on the task
+  decidedBy(): string;                            // "The judge (claude-haiku-5-5)", "The merge check"
+  howItWorks(task: Task): string;                 // added to the task announcement
+  admit(task: Task, entry: Entry): Promise<Admit>; // check a submission; may name a different payee
+  readonly pollMs?: number;                       // optional: check the outside world while open...
+  whileOpen?(task: Task): Promise<Pick | null>;   // ...and decide early with a Pick
+  atClose(task: Task): Promise<Pick>;             // time is up: decide, or fail to hand it to the owner
+}
+```
+
+- `admit` can turn a submission away with a reason, rewrite what's stored, or name the payee. `pr:` uses it to pay the PR's author rather than whoever posted the link.
+- `whileOpen` is for conditions that wait on something outside the chat: a merge, a CI run, a deploy, a reviewer's approval.
+- A pick with `failed: true` (the judge was down, GitHub was unreachable) never pays: the bot lists the submissions and the owner chooses.
+
+To add one: write the class next to [`contest.ts`](src/conditions/contest.ts) and [`pr-merged.ts`](src/conditions/pr-merged.ts), add its stored shape to `TaskCondition`, and give it a `!task` prefix in [`src/conditions/index.ts`](src/conditions/index.ts).
+
+## PR merged
+
+```
+!task 0.5 7d pr:acme/widgets add a /health endpoint that returns the build sha
+```
+
+- Submit with `!submit <id> https://github.com/acme/widgets/pull/123`. The PR must be on that repo and opened after the task was posted. The same PR can't be submitted twice.
+- The first submitted PR merged into the repo's default branch before the time limit wins. The bot checks every minute with a `GITHUB_TOKEN`, every 5 minutes without one, and once more when time is up. The maintainer's merge is the acceptance test; no model is involved.
+- The PR's **author on GitHub** is paid, whoever submitted the link, so posting someone else's PR can only pay them. Connect pays a GitHub account by its numeric id and creates a wallet for them if they don't have one yet; they claim it by signing in to Connect with GitHub.
+- No merge in time: nobody is paid, and the amount goes back to the budget. GitHub unreachable at the deadline: the owner decides.
 
 ## Run it
 
@@ -112,7 +151,8 @@ Everything is set in `.env`. `.env.example` has every setting with comments. Quo
 | `BUDGET_PER_TASK` | `2` | Largest single task. |
 | `AUTO_PAY_LIMIT` | `1` | Largest task the agent pays without asking. |
 | `ALLOW_SELF_PAYOUT` | `false` | Pay a submitter whose identity is linked to the paying Connect account. Off: their submission is refused, since no money would move. |
-| `PEOPLE_MIN_SCORE` | `50` | Quidli score (0–100) a submitter needs for a `people:` task. |
+| `PEOPLE_MIN_SCORE` | `50` | Quidli reputation (0–100) a submitter needs for a `people:` task. |
+| `GITHUB_TOKEN` | unset | For `pr:` tasks. Any token, no scopes needed. Without one, GitHub allows 60 requests an hour, so the bot checks for merges every 5 minutes instead of every minute. |
 | `TASK_DURATION` | `5m` | How long a task takes submissions when `!task` gives no time limit. Between `1m` and `7d`. |
 | `MAX_SUBMISSIONS` | `20` | Most submissions one task takes, one per person. Bounds what one judge call reads. |
 | `JUDGE_BASE_URL` | unset | Any OpenAI-compatible endpoint. Unset means the owner picks the winner. |
@@ -161,7 +201,8 @@ The judge sees the task and the submissions by number, not by name. It's told to
 | | `!submit <id> <your work>` | Submit work for an open task, in the channel or by DM to the bot (private until the task closes). One per person; sending again replaces yours. The text after the number is what the judge reads. |
 | | `!help` | Command list. |
 | Owner | `!task <amount> [time] <what to do>` | Offer a task, open for `time` (`10m`, `2h`, `1d`) or `TASK_DURATION`. Reserves the amount from the budget. |
-| | `!task <amount> [time] people: <what to do>` | The same, open only to submitters with a Quidli score of `PEOPLE_MIN_SCORE`+. |
+| | `!task <amount> [time] people: <what to do>` | The same, open only to submitters with a Quidli reputation of `PEOPLE_MIN_SCORE`+. |
+| | `!task <amount> [time] pr:owner/repo <what to do>` | A [PR merged](#pr-merged) task on that repo. `people:` and `pr:` combine, in either order. |
 | | `!pay <id> [n]` | Pay the judge's pick, or submission `n` instead. |
 | | `!reject <id>` | Pay no one. The amount goes back to the budget. |
 | | `!close <id>` | Withdraw an open task and return its amount to the budget. |
@@ -171,7 +212,7 @@ The owner is checked by DID, not by display name (nick). The bot looks up the se
 
 ## How a payout works
 
-1. While the task is open, `!submit` passes the basic checks: the submitter isn't the bot or the owner, can be paid, isn't linked to the paying Connect account, and meets the score for a `people:` task.
+1. While the task is open, `!submit` passes the basic checks: the submitter isn't the bot or the owner, can be paid, isn't linked to the paying Connect account, and meets the reputation for a `people:` task. The task's condition checks the submission too (a `pr:` task wants a pull request on its repo).
 2. When time is up, the judge reads the task and every submission together, and picks one or none, with its reasons.
 3. If it picks one and the task is within `AUTO_PAY_LIMIT` (and the bot isn't paused), the bot pays. Otherwise the owner chooses with `!pay <id>`, `!pay <id> <n>` or `!reject <id>`.
 4. Before calling Connect, the bot saves an idempotency key for the payout. Connect's `POST /drop` pays the recipient from your agent wallet on Solana:
@@ -200,7 +241,8 @@ On freeq's own extension points, so it can be forked or folded into any freeq bo
 | File | |
 |---|---|
 | `src/main.ts` | Reads `.env`, starts the bot with [`@freeq/bot-kit`](https://www.npmjs.com/package/@freeq/bot-kit) (`did:key`, sign-in, owner certificate, channel). |
-| `src/bot.ts` | Commands, closing tasks on time, the judge's pick, payouts and receipts. |
+| `src/bot.ts` | Commands, closing tasks on time, applying a condition's pick under the owner's policy, payouts and receipts. |
+| `src/conditions/` | Who a task pays: the `Condition` interface, the contest, PR merged, and the `!task` prefixes. |
 | `src/book.ts` | Tasks and every budget rule, with no I/O, so it's unit-tested without freeq or Connect. |
 | `src/judge.ts` | The OpenAI-compatible judge and its strict parsing of the pick. |
 | `src/connect.ts` | Connect's `POST /drop`, retrying while Connect provisions a new recipient. |

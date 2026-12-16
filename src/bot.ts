@@ -4,7 +4,8 @@ import type { FreeqBot } from '@freeq/bot-kit';
 import type { Message } from '@freeq/sdk';
 import { TaskBook, type Task } from './book.ts';
 import type { ConnectClient } from './connect.ts';
-import type { Judge } from './judge.ts';
+import { conditionFor, parseCondition, type Conditions } from './conditions/index.ts';
+import type { Pick } from './judge.ts';
 import { fromBaseUnits, recipientForDid, toBaseUnits } from './payee.ts';
 import { bodyHash, ulid, type MessageSigner } from './signing.ts';
 
@@ -19,7 +20,7 @@ export interface TaskBotDeps {
   bot: FreeqBot;
   book: TaskBook;
   connect: ConnectClient;
-  judge: Judge | null;
+  conditions: Conditions;
   signer: MessageSigner;
   ownerDid: string;
   /** Where receipts for payouts resumed after a restart are posted. */
@@ -39,7 +40,7 @@ export interface TaskBotDeps {
 
 const HELP = [
   'Anyone: !tasks · !budget · !submit <id> <your work> (DM it to the bot to keep it private until the task closes)',
-  'Owner: !task <amount> [time, e.g. 5m] [people:] <what to do> · !pay <id> [n] · !reject <id> · !close <id> · !pause · !resume',
+  'Owner: !task <amount> [time, e.g. 5m] [people:] [pr:owner/repo] <what to do> · !pay <id> [n] · !reject <id> · !close <id> · !pause · !resume',
 ].join(' | ');
 
 /** Splits text into lines of at most `max` characters, at spaces where it can. IRC caps a line near 512 bytes. */
@@ -192,7 +193,7 @@ export class TaskBot {
 
       case '!task': {
         if (!isOwner) return ownerOnly();
-        const usage = `Usage: !task <amount in ${this.d.token.symbol}> [time limit, e.g. 5m] [people:] <what to do>`;
+        const usage = `Usage: !task <amount in ${this.d.token.symbol}> [time limit, e.g. 5m] [people:] [pr:owner/repo] <what to do>`;
         const m = /^(\d+(?:\.\d+)?)\s+(.+)$/.exec(args);
         if (!m) return this.say(venue, usage);
         let units: bigint;
@@ -210,16 +211,35 @@ export class TaskBot {
           durationS = parsed;
           text = text.slice(first.length).trim();
         }
-        const people = /^people:\s*/i.exec(text);
-        if (people) text = text.slice(people[0].length);
+        // `people:` and a condition prefix such as `pr:owner/repo` can come in either order.
+        let people = false;
+        let parsedCondition: ReturnType<typeof parseCondition> = { condition: { kind: 'contest' }, text };
+        for (let i = 0; i < 2; i++) {
+          const p = /^people:\s*/i.exec(text);
+          if (p) {
+            people = true;
+            text = text.slice(p[0].length);
+            continue;
+          }
+          parsedCondition = parseCondition(text);
+          if ('error' in parsedCondition) return this.say(venue, stop(parsedCondition.error));
+          text = parsedCondition.text;
+        }
+        if ('error' in parsedCondition) return this.say(venue, usage);
         if (!text.trim()) return this.say(venue, usage);
-        const r = this.d.book.create(text, units, { durationS, ...(people ? { minScore: this.d.peopleMinScore } : {}) });
+        const r = this.d.book.create(text, units, {
+          durationS,
+          condition: parsedCondition.condition,
+          ...(people ? { minScore: this.d.peopleMinScore } : {}),
+        });
         if (!r.ok) return this.say(venue, `Can't offer that: ${stop(r.reason)}`);
         const t = r.task;
-        const forWhom = t.minScore !== undefined ? ` People only: Quidli score ${t.minScore}+.` : '';
+        const condition = conditionFor(t, this.d.conditions);
+        const forWhom = t.minScore !== undefined ? ` People only: Quidli reputation ${t.minScore}+.` : '';
+        const privately = t.condition?.kind === 'pr-merged' ? '' : ', here or by DM to keep it private until it closes';
         this.say(
           home,
-          `Task #${t.id}: ${this.amount(t.amount)} for "${t.text}". Open for ${formatDuration(durationS)}; then the judge reads every submission and pays the best one.${forWhom} Submit with !submit ${t.id} <your work>, here or by DM to keep it private until it closes. Sending again replaces yours.`,
+          `Task #${t.id}: ${this.amount(t.amount)} for "${t.text}". Open for ${formatDuration(durationS)}. ${condition.howItWorks(t)}${forWhom} Submit with !submit ${t.id} <${t.condition?.kind === 'pr-merged' ? 'pull request link' : 'your work'}>${privately}. Sending again replaces yours.`,
         );
         if (venue !== home) this.say(venue, `Task #${t.id} is up in ${home} (submissions there or by DM to me)`);
         return;
@@ -230,13 +250,22 @@ export class TaskBot {
         if (!m) return this.say(venue, 'Usage: !submit <id> <your work>');
         const id = Number(m[1]);
         if (!senderDid) return this.say(venue, `${msg.from}: sign in (Bluesky, or an agent did:key) to submit work; guests can't be paid.`);
-        const recipient = recipientForDid(senderDid);
         const task = this.d.book.get(id);
+        let proof = m[2].slice(0, 1500);
+        let payee = undefined as ReturnType<typeof recipientForDid> | undefined;
+        if (task?.status === 'open') {
+          // The task's condition checks the submission first, and may name who gets paid (a PR's author, say).
+          const admitted = await conditionFor(task, this.d.conditions).admit(task, { did: senderDid, nick: msg.from, proof });
+          if (!admitted.ok) return this.say(venue, `${msg.from}: ${stop(admitted.reason)}`);
+          proof = admitted.proof;
+          payee = admitted.payee;
+        }
+        const recipient = payee ?? recipientForDid(senderDid);
 
         let score: number | null | undefined;
         if (task?.status === 'open' && task.minScore !== undefined && recipient) {
           const s = await this.d.connect.quidliScore(recipient);
-          if (!s.ok) return this.say(venue, `${msg.from}: couldn't check your Quidli score just now (${s.error}); try again shortly.`);
+          if (!s.ok) return this.say(venue, `${msg.from}: couldn't check your Quidli reputation just now (${s.error}); try again shortly.`);
           score = s.score;
         }
         // Refuse up front someone this bot would only be paying back to itself. If Connect can't say yet,
@@ -247,7 +276,7 @@ export class TaskBot {
           selfPayout = w.ok && w.wallet === this.d.ownWallet;
         }
 
-        const r = this.d.book.submit(id, { did: senderDid, nick: msg.from, proof: m[2].slice(0, 1500) }, {
+        const r = this.d.book.submit(id, { did: senderDid, nick: msg.from, proof, ...(payee ? { payee } : {}) }, {
           score,
           selfPayout,
           botDid: this.botDid,
@@ -263,7 +292,7 @@ export class TaskBot {
         }
         return this.say(
           venue,
-          `${msg.from}: ${r.replaced ? `replaced your submission (${r.n})` : `got submission ${r.n}`} for #${id}; judging starts when it closes in ${left}.${sealed}`,
+          `${msg.from}: ${r.replaced ? `replaced your submission (${r.n})` : `got submission ${r.n}`} for #${id}; it's decided by the time it closes in ${left}.${sealed}`,
         );
       }
 
@@ -298,53 +327,75 @@ export class TaskBot {
     }
   }
 
+  private readonly lastPoll = new Map<number, number>();
+
+  /** Every tick: close tasks whose time is up, and let conditions that watch the outside world decide early. */
   private closeDue(): void {
-    for (const t of this.d.book.due()) {
-      if (this.closing.has(t.id)) continue;
+    const run = (t: Task, work: () => Promise<void>) => {
+      if (this.closing.has(t.id)) return;
       this.closing.add(t.id);
-      this.closeTask(t)
-        .catch((error: unknown) => this.log(`error closing #${t.id}: ${(error as Error).stack ?? error}`))
+      work()
+        .catch((error: unknown) => this.log(`error deciding #${t.id}: ${(error as Error).stack ?? error}`))
         .finally(() => this.closing.delete(t.id));
+    };
+    for (const t of this.d.book.due()) run(t, () => this.closeTask(t));
+    for (const t of this.d.book.live()) {
+      if (t.status !== 'open' || this.closing.has(t.id)) continue;
+      const condition = conditionFor(t, this.d.conditions);
+      if (!condition.whileOpen || !t.submissions.length) continue;
+      const last = this.lastPoll.get(t.id) ?? 0;
+      if (Date.now() - last < (condition.pollMs ?? 60_000)) continue;
+      this.lastPoll.set(t.id, Date.now());
+      run(t, async () => {
+        const pick = await condition.whileOpen!(t);
+        if (pick) await this.decide(t, pick, true);
+      });
     }
   }
 
-  /** Time is up: the judge reads every submission together, picks one (or none) and says why. */
+  /** Time is up: the task's condition decides, or hands the choice to the owner. */
   private async closeTask(t: Task): Promise<void> {
-    const home = this.d.homeChannel;
     const start = this.d.book.startJudging(t.id);
     if (start.kind === 'no_submissions') {
-      this.say(home, `Task #${t.id} closed with no submissions; ${this.amount(t.amount)} back in the budget.`);
+      this.say(this.d.homeChannel, `Task #${t.id} closed with no submissions; ${this.amount(t.amount)} back in the budget.`);
       return;
     }
-    const subs = start.submissions;
+    const condition = conditionFor(t, this.d.conditions);
+    // Reveal every entry, private ones included, so the room can see what was compared.
+    this.say(this.d.homeChannel, `Entries for #${t.id}: ${start.submissions.map((s) => `${s.n} ${s.nick}: ${quote(s.proof, 200)}`).join(' · ')}`);
+    const pick = await condition.atClose(this.d.book.get(t.id)!);
+    return this.decide(t, pick, false);
+  }
+
+  /** Applies a condition's pick under the owner's policy, says why in the channel, and pays when allowed. */
+  private async decide(t: Task, pick: Pick, early: boolean): Promise<void> {
+    const home = this.d.homeChannel;
+    const condition = conditionFor(t, this.d.conditions);
+    if (early) this.d.book.startJudging(t.id);
+    const subs = this.d.book.get(t.id)!.submissions;
+    this.log(`${condition.kind} #${t.id} over ${subs.length}: ${JSON.stringify(pick)}`);
     const count = `${subs.length} submission${subs.length === 1 ? '' : 's'}`;
-    const ownerChoice = (reason: string) => {
-      this.d.book.toOwner(t.id, reason);
+    const lead = early ? `Task #${t.id} is decided (${count}).` : `Task #${t.id} closed with ${count}.`;
+
+    if (pick.failed) {
+      this.d.book.toOwner(t.id, pick.reason);
       const list = subs.map((s) => `${s.n} ${s.nick}: ${quote(s.proof, 80)}`).join(' · ');
-      this.say(home, `Task #${t.id} closed with ${count}; ${reason}. Owner: !pay ${t.id} <n> to pay one, or !reject ${t.id}. ${list}`);
-    };
-
-    if (!this.d.judge) return ownerChoice('no judge is configured, so the owner picks');
-
-    // Reveal every entry, private ones included, so the room can read what the judge compared.
-    this.say(home, `Entries for #${t.id}: ${subs.map((s) => `${s.n} ${s.nick}: ${quote(s.proof, 200)}`).join(' · ')}`);
-
-    const pick = await this.d.judge.pick(t.text, subs.map((s) => ({ n: s.n, text: s.proof })));
-    this.log(`judge(${this.d.judge.model}) #${t.id} over ${subs.length}: ${JSON.stringify(pick)}`);
-    if (pick.failed) return ownerChoice(`the judge couldn't decide (${pick.reason})`);
+      this.say(home, `${lead} Not decided: ${pick.reason}. Owner: !pay ${t.id} <n> to pay one, or !reject ${t.id}. ${list}`);
+      return;
+    }
 
     const outcome = this.d.book.afterPick(t.id, pick);
     const nick = (n: string) => subs.find((s) => String(s.n) === n)?.nick ?? '?';
     const notes = Object.entries(pick.notes).map(([n, note]) => `${n} ${nick(n)}: ${note}`).join(' · ');
 
     if (outcome.kind === 'no_winner') {
-      this.say(home, `Task #${t.id} closed with ${count}. The judge (${this.d.judge.model}) picked none: ${pick.reason} ${this.amount(t.amount)} back in the budget.`);
+      this.say(home, `${lead} ${condition.decidedBy()} picked none: ${pick.reason} ${this.amount(t.amount)} back in the budget.`);
       if (notes) this.say(home, `Notes on #${t.id}: ${notes}`);
       return;
     }
 
     const winner = subs.find((s) => s.n === pick.winner)!;
-    this.say(home, `Task #${t.id} closed with ${count}. The judge (${this.d.judge.model}) picked ${winner.n}, by ${winner.nick}: ${pick.reason}`);
+    this.say(home, `${lead} ${condition.decidedBy()} picked ${winner.n}, by ${winner.nick}: ${pick.reason}`);
     if (notes && subs.length > 1) this.say(home, `Notes on #${t.id}: ${notes}`);
 
     if (outcome.kind === 'pay') return this.pay(this.d.book.get(t.id)!);
@@ -356,7 +407,7 @@ export class TaskBot {
   /** Pays the task's submission through Connect, then posts a receipt signed with the bot's own key. */
   private async pay(b: Task): Promise<void> {
     const submission = b.submission!;
-    const recipient = recipientForDid(submission.did)!;
+    const recipient = submission.payee ?? recipientForDid(submission.did)!;
     const where = this.d.homeChannel;
 
     // A submitter whose identity is linked to the paying Connect account would be paid by itself:
@@ -400,8 +451,10 @@ export class TaskBot {
     const landed =
       recipient.type === 'wallet'
         ? `to its own did:key wallet ${recipient.id}`
-        : 'to their Connect wallet; they claim it by signing in at connect.quidli.xyz with Bluesky';
-    this.log(`paid #${b.id} ${submission.did} ${result.transferHash}`);
-    this.say(where, `Paid #${b.id}: ${this.amount(b.amount)} → ${submission.nick} (${submission.did}) ${landed}. Receipt: ${this.d.explorerTx(result.transferHash)}`);
+        : `to their Connect wallet; they claim it by signing in at connect.quidli.xyz with ${recipient.type === 'github' ? 'GitHub' : 'Bluesky'}`;
+    // A GitHub payee is the PR's author, who may not be the person who submitted the link.
+    const to = recipient.type === 'github' ? `${submission.proof.replace(/^.* by @/, '@')} on GitHub (submitted by ${submission.nick})` : `${submission.nick} (${submission.did})`;
+    this.log(`paid #${b.id} ${recipient.type}:${recipient.id} ${result.transferHash}`);
+    this.say(where, `Paid #${b.id}: ${this.amount(b.amount)} → ${to} ${landed}. Receipt: ${this.d.explorerTx(result.transferHash)}`);
   }
 }

@@ -16,7 +16,9 @@
 //   still works.
 
 import { randomUUID } from 'node:crypto';
+import type { TaskCondition } from './conditions/types.ts';
 import type { Pick } from './judge.ts';
+import type { ConnectRecipient } from './payee.ts';
 
 export type TaskStatus = 'open' | 'judging' | 'awaiting_owner' | 'paying' | 'paid' | 'closed';
 
@@ -24,6 +26,8 @@ export interface Entry {
   did: string;
   nick: string;
   proof: string;
+  /** Who gets paid if this wins, when it isn't the submitter (set by the task's condition, e.g. a PR's author). */
+  payee?: ConnectRecipient;
 }
 
 export interface Submission extends Entry {
@@ -44,8 +48,10 @@ export interface Task {
   createdAt: string;
   /** Submissions close, and judging starts, at this time. */
   closesAt: string;
-  /** People-only task: submitters need at least this Quidli score (Connect's reputation, 0–100). */
+  /** People-only task: submitters need at least this Quidli reputation (0–100). */
   minScore?: number;
+  /** Who the task pays: see src/conditions. Absent on tasks saved before conditions existed (contests). */
+  condition?: TaskCondition;
   submissions: Submission[];
   /** The judge's decision, kept for the record. */
   pick?: Pick;
@@ -143,7 +149,7 @@ export class TaskBook {
   create(
     text: string,
     amount: bigint,
-    opts: { durationS: number; minScore?: number },
+    opts: { durationS: number; minScore?: number; condition?: TaskCondition },
   ): { ok: true; task: Task } | { ok: false; reason: string } {
     if (this.state.paused) return { ok: false, reason: 'paused by the owner' };
     if (amount <= 0n) return { ok: false, reason: 'amount must be above zero' };
@@ -162,6 +168,7 @@ export class TaskBook {
       closesAt: new Date(now + opts.durationS * 1000).toISOString(),
       submissions: [],
       ...(opts.minScore !== undefined ? { minScore: opts.minScore } : {}),
+      ...(opts.condition ? { condition: opts.condition } : {}),
     };
     this.state.tasks.push(t);
     this.save(this.state);
@@ -205,7 +212,7 @@ export class TaskBook {
       if (score === null || score < t.minScore) {
         return {
           kind: 'rejected',
-          reason: `#${id} is for people with a Quidli score of ${t.minScore}+ (yours: ${score ?? 'none'}); link accounts at connect.quidli.xyz to build one`,
+          reason: `#${id} is for people with a Quidli reputation of ${t.minScore}+ (yours: ${score ?? 'none'}); link accounts at connect.quidli.xyz to build one`,
         };
       }
     }
@@ -214,6 +221,8 @@ export class TaskBook {
     const mine = t.submissions.find((s) => s.did === entry.did);
     if (mine) {
       Object.assign(mine, { nick: entry.nick, proof: entry.proof, at });
+      if (entry.payee) mine.payee = entry.payee;
+      else delete mine.payee;
       this.save(this.state);
       return { kind: 'accepted', n: mine.n, replaced: true, closesAt: t.closesAt };
     }

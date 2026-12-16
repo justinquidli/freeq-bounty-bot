@@ -8,7 +8,8 @@
 
 import bs58 from 'bs58';
 
-export type ConnectRecipient = { type: 'wallet'; id: string } | { type: 'bluesky'; id: string };
+/** `github` ids are numeric GitHub user ids (stable across renames); conditions such as pr-merged pay them. */
+export type ConnectRecipient = { type: 'wallet'; id: string } | { type: 'bluesky'; id: string } | { type: 'github'; id: string };
 
 const ED25519_MULTICODEC = [0xed, 0x01];
 const DID_PLC = /^did:plc:[a-z2-7]{24}$/;
