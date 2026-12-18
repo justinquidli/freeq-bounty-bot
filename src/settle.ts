@@ -474,7 +474,7 @@ async function main(): Promise<void> {
   const maxPayout = toBaseUnits(env('SETTLE_MAX_PAYOUT', env('AUTO_PAY_LIMIT', '0.01')), token.decimals);
   const pollMs = Number(env('SETTLE_POLL_MS', '10000'));
   const dryRun = env('SETTLE_DRY_RUN', 'false').toLowerCase() === 'true';
-  const channels = (process.env.SETTLE_CHANNELS ?? process.env.CHANNEL ?? '')
+  const channels = (process.env.SETTLE_CHANNELS ?? '')
     .split(',')
     .map((c) => c.trim())
     .filter(Boolean);
@@ -499,7 +499,7 @@ async function main(): Promise<void> {
   let sendAct: ActSender | undefined;
   let bot: FreeqBot | undefined;
   const recentByDid = new Map<string, string[]>();
-  const needsIrc = (auto || env('SETTLE_ANNOUNCE', 'false').toLowerCase() === 'true') && channels.length > 0;
+  const needsIrc = auto || env('SETTLE_ANNOUNCE', 'false').toLowerCase() === 'true';
 
   if (needsIrc) {
     bot = await FreeqBot.create({
@@ -522,8 +522,20 @@ async function main(): Promise<void> {
     const signer = signerFromSeed(readFileSync(join(root, botName, 'agent.key')));
     bot.client.raw(`MSGSIG ${signer.publicKey}`);
     await new Promise((r) => setTimeout(r, 1000));
-    announce = (venue, line) => bot!.client.sendMessage(venue, line);
+    const joined = new Set(channels.map((c) => c.toLowerCase()));
+    const ensureJoined = (venue: string) => {
+      const key = venue.toLowerCase();
+      if (key.startsWith('#') && !joined.has(key)) {
+        bot!.client.raw(`JOIN ${venue}`);
+        joined.add(key);
+      }
+    };
+    announce = (venue, line) => {
+      ensureJoined(venue);
+      bot!.client.sendMessage(venue, line);
+    };
     sendAct = (venue, verb, taskId, fields, humanText) => {
+      ensureJoined(venue);
       sendActTagMsg((line) => bot!.client.raw(line), signer, { kind: 'bounty', verb, taskId, from: bot!.identity.did, target: venue, fields });
       if (humanText) bot!.client.sendMessage(venue, humanText);
     };
