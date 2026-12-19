@@ -4,7 +4,7 @@ import bs58 from 'bs58';
 import { ConnectClient } from '../src/connect.ts';
 import { Judge } from '../src/judge.ts';
 import { solanaAddressOfDidKey } from '../src/payee.ts';
-import { nextActionFor, parsePrice, settlementFor, settleOnce, type ActionDetail, type ActionEvent, type SettledStore } from '../src/settle.ts';
+import { checkBidderReputation, nextActionFor, parsePrice, settlementFor, settleOnce, type ActionDetail, type ActionEvent, type SettledStore } from '../src/settle.ts';
 import { signerFromSeed } from '../src/signing.ts';
 
 const OWNER = 'did:plc:wugafreubqxaquhjrwgyqr6k';
@@ -234,4 +234,85 @@ test('settleOnce auto loop: award once, revise on rejected submit, accept-work a
   assert.equal(sent[2]?.verb, 'accept-work');
   assert.equal(store[actId]?.status, 'paid');
   assert.equal(store[actId]?.transferHash, 'txAuto999');
+});
+
+test('reputation gate skips unverified/low-rep agent bids once and awards verified owner agent with clear UX copy', async () => {
+  const actId = '01BOUNTY000000000000000001';
+  const unverifiedKey = signerFromSeed(new Uint8Array(32).fill(4));
+  const UNVERIFIED_AGENT = `did:key:z${bs58.encode(Buffer.concat([Buffer.from([0xed, 0x01]), Buffer.from(unverifiedKey.publicKey, 'base64url')]))}`;
+  const lowRepKey = signerFromSeed(new Uint8Array(32).fill(5));
+  const LOW_REP_AGENT = `did:key:z${bs58.encode(Buffer.concat([Buffer.from([0xed, 0x01]), Buffer.from(lowRepKey.publicKey, 'base64url')]))}`;
+  const LOW_REP_OWNER = 'did:plc:lowrepowner0000000000000';
+
+  const offer = ev(actId, OWNER, { 'act-verb': 'offer', 'act-title': 'summarize', 'act-price': '0.01 USDC' });
+  const bidUnverified = ev('01BID_UNV', UNVERIFIED_AGENT, { 'act-verb': 'bid', 'act-bid': '0.01 USDC' });
+  const bidLowRep = ev('01BID_LOW', LOW_REP_AGENT, { 'act-verb': 'bid', 'act-bid': '0.01 USDC' });
+  const bidGood = ev('01BID_GOOD', AGENT_WORKER, { 'act-verb': 'bid', 'act-bid': '0.01 USDC' });
+
+  const d = detail([offer, bidUnverified, bidLowRep, bidGood], null);
+  d.task.state = 'open';
+
+  const fetchImpl = (async (url: string) => {
+    if (url.endsWith('/api/v1/actions')) return new Response(JSON.stringify({ tasks: [d.task] }));
+    if (url.includes(actId)) return new Response(JSON.stringify(d));
+    if (url.includes(encodeURIComponent(UNVERIFIED_AGENT))) return new Response(JSON.stringify({ provenance: { _verified: false } }));
+    if (url.includes(encodeURIComponent(LOW_REP_AGENT))) {
+      return new Response(JSON.stringify({ provenance: { _verified: true, creator_did: LOW_REP_OWNER } }));
+    }
+    if (url.includes(encodeURIComponent(AGENT_WORKER))) {
+      return new Response(JSON.stringify({ provenance: { _verified: true, creator_did: HUMAN_WORKER } }));
+    }
+    return new Response('{}', { status: 404 });
+  }) as unknown as typeof fetch;
+
+  const connect = new ConnectClient(
+    'key',
+    'https://connect.test',
+    (async (url: string) => {
+      if (url.includes(encodeURIComponent(LOW_REP_OWNER))) return new Response(JSON.stringify({ quidliScore: 20 }));
+      if (url.includes(encodeURIComponent(HUMAN_WORKER))) return new Response(JSON.stringify({ quidliScore: 66 }));
+      return new Response(JSON.stringify({ quidliScore: null }));
+    }) as unknown as typeof fetch,
+  );
+
+  // Direct helper check on low-rep owner
+  const lowCheck = await checkBidderReputation(LOW_REP_AGENT, { apiBase: 'https://irc.freeq.at', connect, minReputation: 50, fetchImpl });
+  assert.equal(lowCheck.ok, false);
+  if (!lowCheck.ok) assert.match(lowCheck.reason, /Quidli reputation 20 is below 50/);
+
+  const sent: Array<{ verb: string; fields: Record<string, string>; humanText: string }> = [];
+  const announced: string[] = [];
+  const store: SettledStore = {};
+  const deps = {
+    apiBase: 'https://irc.freeq.at',
+    ownerDid: OWNER,
+    channels: ['#paid-tasks'],
+    token: USDC,
+    maxPayout: 10_000n,
+    minReputation: 50,
+    dryRun: false,
+    auto: true,
+    sendAct: (_venue: string, verb: string, _taskId: string, fields: Record<string, string>, humanText: string) => sent.push({ verb, fields, humanText }),
+    connect,
+    store,
+    saveStore: () => {},
+    announce: (_venue: string, line: string) => announced.push(line),
+    log: () => {},
+    fetchImpl,
+  };
+
+  // Poll 1: skips unverified agent once
+  await settleOnce(deps);
+  // Poll 2: skips low-rep agent once
+  await settleOnce(deps);
+  // Poll 3: awards verified agent with owner reputation 66
+  await settleOnce(deps);
+
+  assert.equal(announced.length, 2);
+  assert.match(announced[0], /no verified owner record/);
+  assert.match(announced[1], /Quidli reputation 20 is below 50/);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].verb, 'award');
+  assert.equal(sent[0].fields.accepts, '01BID_GOOD');
+  assert.match(sent[0].humanText, /verified owner, Quidli reputation 66/);
 });
