@@ -211,7 +211,7 @@ export function settlementFor(
 /** Decides the next autonomous step for a bounty offered by `offererDid`. */
 export function nextActionFor(
   detail: ActionDetail,
-  opts: { offererDid: string; token: { symbol: string; decimals: number }; maxPayout: bigint; reviewedSubmits?: string[] },
+  opts: { offererDid: string; token: { symbol: string; decimals: number }; maxPayout: bigint; reviewedSubmits?: string[]; skippedBids?: string[] },
 ): NextAction {
   const { task, events } = detail;
   if (task.kind !== 'bounty') return { kind: 'skip', reason: `kind is ${task.kind}` };
@@ -233,8 +233,10 @@ export function nextActionFor(
   const award = [...parsed].reverse().find((x) => x.c['act-verb'] === 'award' && x.event.actor_did === opts.offererDid);
   if (!award) {
     const cap = offerAmount !== null && offerAmount < opts.maxPayout ? offerAmount : opts.maxPayout;
+    const skipped = new Set(opts.skippedBids ?? []);
     for (const { event, c } of parsed) {
       if (c['act-verb'] !== 'bid') continue;
+      if (skipped.has(event.event_id)) continue;
       if (event.confirm_state === 'rejected') continue;
       if (event.actor_did === opts.offererDid) continue;
       const bidAmount = parsePrice(c['act-bid'] ?? offer.c['act-price'], opts.token);
@@ -274,12 +276,62 @@ const SUBMIT_REVIEW_SYSTEM = [
   'Answer with one JSON object and nothing else: {"approve": true|false, "reason": "<one concise sentence>"}',
 ].join('\n');
 
+export type ReputationCheck =
+  | { ok: true; reputation: number; ownerDid?: string }
+  | { ok: false; reason: string; transient?: boolean };
+
+/**
+ * Checks Quidli Connect reputation for a bidder:
+ * - Bluesky human (did:plc:...): checks their reputation directly.
+ * - Agent (did:key:...): resolves its verified owner from freeq (`at.freeq.agentKey`),
+ *   then checks that owner's Quidli Connect reputation.
+ */
+export async function checkBidderReputation(
+  bidderDid: string,
+  deps: { apiBase: string; connect: ConnectClient; minReputation: number; fetchImpl?: typeof fetch },
+): Promise<ReputationCheck> {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  let subjectDid = bidderDid;
+  let ownerDid: string | undefined;
+
+  if (bidderDid.startsWith('did:key:')) {
+    let res: Response;
+    try {
+      res = await fetchImpl(`${deps.apiBase.replace(/\/$/, '')}/api/v1/actors/${encodeURIComponent(bidderDid)}`, {
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      return { ok: false, reason: `freeq actor lookup failed (${(error as Error).message})`, transient: true };
+    }
+    if (res.status === 404) return { ok: false, reason: 'no verified owner record (at.freeq.agentKey)' };
+    if (!res.ok) return { ok: false, reason: `freeq actor lookup HTTP ${res.status}`, transient: true };
+    const body = (await res.json().catch(() => ({}))) as { provenance?: { _verified?: boolean; creator_did?: string } };
+    const creator = body.provenance?.creator_did;
+    if (body.provenance?._verified !== true || typeof creator !== 'string' || !creator.startsWith('did:plc:')) {
+      return { ok: false, reason: 'no verified owner record (at.freeq.agentKey)' };
+    }
+    subjectDid = creator;
+    ownerDid = creator;
+  } else if (!bidderDid.startsWith('did:plc:')) {
+    return { ok: false, reason: `unsupported DID for reputation check (${bidderDid})` };
+  }
+
+  const score = await deps.connect.quidliScore({ type: 'bluesky', id: subjectDid });
+  if (!score.ok) return { ok: false, reason: score.error, transient: true };
+  if (score.score === null || score.score < deps.minReputation) {
+    const who = ownerDid ? `owner ${ownerDid} ` : '';
+    return { ok: false, reason: `${who}Quidli reputation ${score.score ?? 0} is below ${deps.minReputation}` };
+  }
+  return { ok: true, reputation: score.score, ...(ownerDid ? { ownerDid } : {}) };
+}
+
 export interface SettledRecord {
   status: 'watching' | 'pending' | 'paid' | 'failed';
   idempotencyKey?: string;
   amount?: string;
   assignee?: string;
   awardedBidId?: string;
+  skippedBids?: string[];
   reviewedSubmits?: string[];
   transferHash?: string;
   error?: string;
@@ -349,6 +401,7 @@ export async function settleOnce(deps: {
   channels: string[];
   token: TokenConfig;
   maxPayout: bigint;
+  minReputation?: number;
   dryRun: boolean;
   auto?: boolean;
   judge?: Judge | null;
@@ -397,6 +450,7 @@ export async function settleOnce(deps: {
       token: deps.token,
       maxPayout: deps.maxPayout,
       reviewedSubmits: prev?.reviewedSubmits,
+      skippedBids: prev?.skippedBids,
     });
 
     if (action.kind === 'skip') continue;
@@ -404,15 +458,39 @@ export async function settleOnce(deps: {
     if (action.kind === 'award') {
       if (prev?.awardedBidId === action.bidEventId) continue; // wait for server to reflect the award
       const human = `${fromBaseUnits(action.amount, deps.token.decimals)} ${deps.token.symbol}`;
+      let repNote = '';
+      if (deps.minReputation && deps.minReputation > 0) {
+        const rep = await checkBidderReputation(action.bidderDid, {
+          apiBase: deps.apiBase,
+          connect: deps.connect,
+          minReputation: deps.minReputation,
+          fetchImpl,
+        });
+        if (!rep.ok) {
+          if (rep.transient) {
+            log(`bounty ${action.actId}: reputation lookup error for ${action.bidderDid} (${rep.reason}), will retry`);
+            continue;
+          }
+          const skippedBids = [...new Set([...(prev?.skippedBids ?? []), action.bidEventId])];
+          deps.store[action.actId] = { ...prev, status: 'watching', skippedBids, at: new Date().toISOString() };
+          deps.saveStore();
+          log(`bounty ${action.actId}: skipped bid ${action.bidEventId} from ${action.bidderDid} (${rep.reason})`);
+          if (!deps.dryRun) {
+            deps.announce?.(action.venue, `Skipped bid from ${action.bidderDid} on bounty ${action.actId}: ${rep.reason}.`);
+          }
+          continue;
+        }
+        repNote = rep.ownerDid ? `; verified owner, Quidli reputation ${rep.reputation}` : `; Quidli reputation ${rep.reputation}`;
+      }
       if (deps.dryRun) {
-        log(`[dry-run] would award bounty ${action.actId} to ${action.bidderDid} (bid ${action.bidEventId}, ${human})`);
+        log(`[dry-run] would award bounty ${action.actId} to ${action.bidderDid} (bid ${action.bidEventId}, ${human}${repNote})`);
         continue;
       }
       if (!deps.sendAct) continue;
       deps.store[action.actId] = { ...prev, status: 'watching', awardedBidId: action.bidEventId, assignee: action.bidderDid, at: new Date().toISOString() };
       deps.saveStore();
-      deps.sendAct(action.venue, 'award', action.actId, { accepts: action.bidEventId }, `awarded the bounty to ${action.bidderDid} (${human} bid)`);
-      log(`awarded bounty ${action.actId} to ${action.bidderDid} (${human})`);
+      deps.sendAct(action.venue, 'award', action.actId, { accepts: action.bidEventId }, `awarded the bounty to ${action.bidderDid} (${human} bid${repNote})`);
+      log(`awarded bounty ${action.actId} to ${action.bidderDid} (${human}${repNote})`);
       continue;
     }
 
@@ -472,6 +550,7 @@ async function main(): Promise<void> {
     contract: process.env.TOKEN_CONTRACT?.trim() || 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
   };
   const maxPayout = toBaseUnits(env('SETTLE_MAX_PAYOUT', env('AUTO_PAY_LIMIT', '0.01')), token.decimals);
+  const minReputation = Number(env('SETTLE_MIN_REPUTATION', '0'));
   const pollMs = Number(env('SETTLE_POLL_MS', '10000'));
   const dryRun = env('SETTLE_DRY_RUN', 'false').toLowerCase() === 'true';
   const channels = (process.env.SETTLE_CHANNELS ?? '')
@@ -548,11 +627,12 @@ async function main(): Promise<void> {
   log(
     `watching ${apiBase}/api/v1/actions for bounties by ${offererDid}` +
       `${channels.length ? ` in ${channels.join(', ')}` : ' (all channels)'}; max ${fromBaseUnits(maxPayout, token.decimals)} ${token.symbol}` +
+      `${minReputation > 0 ? `; min reputation ${minReputation}` : ''}` +
       `${auto ? ` [AUTO, judge: ${judge!.model}]` : ''}${dryRun ? ' [DRY RUN]' : ''}`,
   );
 
   const tick = () =>
-    settleOnce({ apiBase, ownerDid: offererDid, channels, token, maxPayout, dryRun, auto, judge, sendAct, recentText, connect, store, saveStore, announce, log }).catch(
+    settleOnce({ apiBase, ownerDid: offererDid, channels, token, maxPayout, minReputation, dryRun, auto, judge, sendAct, recentText, connect, store, saveStore, announce, log }).catch(
       (err: unknown) => log(`poll error: ${(err as Error).message}`),
     );
 
